@@ -47,7 +47,13 @@ function typeLabel(type: MoodleActivityItem['type']) {
 
 function statusMeta(item: MoodleActivityItem) {
   if (item.status === 'completed') {
-    return { label: item.type === 'homework' ? 'Đã nộp' : 'Đã hoàn thành', cls: 'completed' };
+    return {
+      label: item.type === 'homework' ? 'Đã nộp' : item.type === 'attendance' ? 'Đã điểm danh' : 'Đã hoàn thành',
+      cls: 'completed',
+    };
+  }
+  if (item.status === 'unverified') {
+    return { label: 'Chưa xác minh', cls: 'unverified' };
   }
   if (item.status === 'open_now') {
     return { label: item.type === 'attendance' ? 'Đang mở điểm danh' : 'Đang mở', cls: 'open-now' };
@@ -104,6 +110,7 @@ export function HomeActivitiesPanel({
         courseCode: string;
         missedHomework: number;
         missedAttendance: number;
+        unverifiedAttendance: number;
         pendingOrOpen: number;
         completed: number;
         total: number;
@@ -118,6 +125,7 @@ export function HomeActivitiesPanel({
         courseCode: c.code,
         missedHomework: 0,
         missedAttendance: 0,
+        unverifiedAttendance: 0,
         pendingOrOpen: 0,
         completed: 0,
         total: 0,
@@ -133,6 +141,7 @@ export function HomeActivitiesPanel({
           courseCode: act.courseCode,
           missedHomework: 0,
           missedAttendance: 0,
+          unverifiedAttendance: 0,
           pendingOrOpen: 0,
           completed: 0,
           total: 0,
@@ -144,7 +153,9 @@ export function HomeActivitiesPanel({
       else if (act.status === 'missed') {
         if (act.type === 'attendance') entry.missedAttendance += 1;
         else if (act.type === 'homework') entry.missedHomework += 1;
-      } else {
+      } else if (act.status === 'unverified' && act.type === 'attendance') {
+        entry.unverifiedAttendance += 1;
+      } else if (act.status === 'pending' || act.status === 'open_now') {
         entry.pendingOrOpen += 1;
       }
     }
@@ -182,6 +193,7 @@ export function HomeActivitiesPanel({
       pending: base.filter(a => a.status === 'pending' || a.status === 'open_now').length,
       missedHomework: base.filter(a => a.type === 'homework' && a.status === 'missed').length,
       missedAttendance: base.filter(a => a.type === 'attendance' && a.status === 'missed').length,
+      unverifiedAttendance: base.filter(a => a.type === 'attendance' && a.status === 'unverified').length,
       completed: base.filter(a => a.status === 'completed').length,
     };
   }, [activities, selectedCourseId]);
@@ -196,7 +208,7 @@ export function HomeActivitiesPanel({
       ? activities
       : activities.filter(a => String(a.courseId) === selectedCourseId);
     return base
-      .filter(a => a.status !== 'completed')
+      .filter(a => a.status !== 'completed' && a.status !== 'unverified')
       .map(a => new Date(a.closeTimestamp || a.timestamp))
       .filter(d => d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear())
       .map(d => d.getDate());
@@ -209,6 +221,11 @@ export function HomeActivitiesPanel({
 
   const missedAttendanceItems = useMemo(
     () => activities.filter(a => a.type === 'attendance' && a.status === 'missed'),
+    [activities]
+  );
+
+  const unverifiedAttendanceItems = useMemo(
+    () => activities.filter(a => a.type === 'attendance' && a.status === 'unverified'),
     [activities]
   );
 
@@ -235,7 +252,10 @@ export function HomeActivitiesPanel({
       </section>
 
       {/* Crucial Warning Banner for Missed Attendance & Undone Homework */}
-      {(missedHomeworkItems.length > 0 || missedAttendanceItems.length > 0 || scopeSummary.openNow > 0) && (
+      {(missedHomeworkItems.length > 0 ||
+        missedAttendanceItems.length > 0 ||
+        unverifiedAttendanceItems.length > 0 ||
+        scopeSummary.openNow > 0) && (
         <section className="activity-warning-banner" role="alert">
           <div className="activity-warning-icon">
             <AlertTriangle size={18} />
@@ -244,7 +264,9 @@ export function HomeActivitiesPanel({
             <strong>
               {missedAttendanceItems.length > 0 || missedHomeworkItems.length > 0
                 ? 'Cần xử lý'
-                : 'Đang mở ngay'}
+                : scopeSummary.openNow > 0
+                  ? 'Đang mở ngay'
+                  : 'Cần đối chiếu'}
             </strong>
             <div className="activity-warning-details">
               {missedHomeworkItems.length > 0 && (
@@ -263,6 +285,12 @@ export function HomeActivitiesPanel({
                         .map(c => `${c.courseName} vắng/bỏ lỡ ${c.missedAttendance} buổi`)
                         .join('; ')})`
                     : ''}
+                </span>
+              )}
+              {unverifiedAttendanceItems.length > 0 && (
+                <span>
+                  • Chưa đối chiếu được trạng thái của <b>{unverifiedAttendanceItems.length} buổi điểm danh</b>;
+                  hệ thống không kết luận bạn vắng mặt.
                 </span>
               )}
               {scopeSummary.openNow > 0 && (
@@ -302,7 +330,9 @@ export function HomeActivitiesPanel({
           <small>
             {scopeSummary.missedAttendance >= 2
               ? 'Cảnh báo: Vắng từ 2 buổi trở lên'
-              : 'Theo dõi chuyên cần trên LMS'}
+              : scopeSummary.unverifiedAttendance > 0
+                ? `${scopeSummary.unverifiedAttendance} buổi chưa đối chiếu trạng thái trên LMS`
+                : 'Theo dõi chuyên cần trên LMS'}
           </small>
         </div>
         <div className="activity-kpi-card">
@@ -397,7 +427,12 @@ export function HomeActivitiesPanel({
                         <XCircle size={11} /> {cs.missedHomework}
                       </span>
                     )}
-                    {cs.missedAttendance === 0 && cs.missedHomework === 0 && (
+                    {cs.unverifiedAttendance > 0 && (
+                      <span className="mini-badge unverified" title="Chưa xác minh trạng thái điểm danh">
+                        <Clock size={11} /> {cs.unverifiedAttendance}
+                      </span>
+                    )}
+                    {cs.missedAttendance === 0 && cs.missedHomework === 0 && cs.unverifiedAttendance === 0 && (
                       <span className="mini-badge green">
                         <CheckCircle2 size={11} />
                       </span>

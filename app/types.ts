@@ -157,7 +157,7 @@ export type MoodleActivityItem = {
   openTimestamp?: number;
   closeTimestamp?: number;
   durationSeconds?: number;
-  status: 'completed' | 'pending' | 'missed' | 'open_now';
+  status: 'completed' | 'pending' | 'missed' | 'open_now' | 'unverified';
   submittedAt?: number | null;
   score?: number | null;
   maxScore?: number | null;

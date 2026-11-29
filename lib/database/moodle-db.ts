@@ -626,7 +626,16 @@ export async function getSubmittedUserIdsForEvent(
           if (id) attendanceSet.add(id);
         }
       }
-      return attendanceSet;
+      if (attendanceSet.size > 0) return attendanceSet;
+      return await getSubmittedUserIdsViaApi(
+        userIds,
+        courseId,
+        title,
+        attendanceId,
+        sessionId,
+        eventStartMs,
+        assignId
+      );
     }
 
     let queryStr = '';

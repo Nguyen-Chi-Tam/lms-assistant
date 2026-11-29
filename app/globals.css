@@ -14869,6 +14869,8 @@ body {
 .activity-status-pill.missed { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
 .activity-status-pill.open-now { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
 .activity-status-pill.pending { background: rgba(255, 255, 255, 0.08); color: #cbd5e1; }
+.activity-status-pill.unverified { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+.mini-badge.unverified { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
 .activity-row-info strong { font-size: 14px; color: #f8fafc; }
 .activity-row-info small { font-size: 11.5px; color: #94a3b8; }
 

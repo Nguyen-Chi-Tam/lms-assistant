@@ -3,6 +3,7 @@ import { runtimeEnv } from '../../../db/runtime';
 import { getStudentFeedback } from '@/lib/learning/feedback-store';
 import { fetchWithCache, invalidateCache } from '@/lib/utils/server-cache';
 import { supabaseAdmin } from '@/lib/database/supabase';
+import { getSubmittedUserIdsForEvent } from '@/lib/database/moodle-db';
 import type { MoodleActivityItem } from '@/app/types';
 
 export const maxDuration = 60;
@@ -704,6 +705,47 @@ export async function GET(request: Request) {
       });
     }
 
+    // Calendar times alone cannot tell whether this student attended a session.
+    const userId = Number(site.userid);
+    const attendanceEventsToCheck = new Map<string, (typeof rawCalendarEvents)[number]>();
+    for (const ev of rawCalendarEvents) {
+      const mod = (ev.modulename || '').toLowerCase();
+      const evType = (ev.eventtype || '').toLowerCase();
+      const courseId = Number(ev.courseId || 0);
+      const attendanceId = Number(ev.instance || 0);
+      if (
+        (mod === 'attendance' || evType === 'attendance') &&
+        courseId &&
+        attendanceId &&
+        (ev.timestart + Number(ev.timeduration || 600)) * 1000 < now
+      ) {
+        attendanceEventsToCheck.set(
+          `attendance:${courseId}:${ev.id || ev.timestart}`,
+          ev
+        );
+      }
+    }
+
+    const attendedAttendanceEvents = new Set<string>();
+    await Promise.all(
+      Array.from(attendanceEventsToCheck.entries()).map(async ([activityId, ev]) => {
+        try {
+          const attendedUserIds = await getSubmittedUserIdsForEvent(
+            Number(ev.id) || null,
+            [userId],
+            Number(ev.courseId),
+            ev.name,
+            Number(ev.instance),
+            null,
+            ev.timestart * 1000
+          );
+          if (attendedUserIds.has(userId)) attendedAttendanceEvents.add(activityId);
+        } catch (error) {
+          console.warn(`[Moodle] Could not verify attendance for event ${ev.id}:`, error);
+        }
+      })
+    );
+
     // 2. Add Attendance session activities from calendar events
     for (const ev of rawCalendarEvents) {
       const mod = (ev.modulename || '').toLowerCase();
@@ -729,7 +771,7 @@ export async function GET(request: Request) {
       if (now >= openMs && now <= closeMs) {
         status = 'open_now';
       } else if (now > closeMs) {
-        status = 'missed';
+        status = attendedAttendanceEvents.has(actKey) ? 'completed' : 'unverified';
       }
 
       activities.push({
