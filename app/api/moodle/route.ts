@@ -3,7 +3,7 @@ import { runtimeEnv } from '../../../db/runtime';
 import { getStudentFeedback } from '@/lib/learning/feedback-store';
 import { fetchWithCache, invalidateCache } from '@/lib/utils/server-cache';
 import { supabaseAdmin } from '@/lib/database/supabase';
-import { getSubmittedUserIdsForEvent } from '@/lib/database/moodle-db';
+import { getAttendanceEventStatusForUser } from '@/lib/database/moodle-db';
 import type { MoodleActivityItem } from '@/app/types';
 
 export const maxDuration = 60;
@@ -227,6 +227,7 @@ export async function GET(request: Request) {
 
     // Map course modules (attendance, assign, quiz) from core_course_get_contents
     const attendanceCmidByCourse = new Map<number, number>();
+    const attendanceIdByCourse = new Map<number, number>();
     const moduleCmidMap = new Map<string, { cmid: number; name: string; instance?: number }>();
     contents.forEach((sections, idx) => {
       const cid = courses[idx]?.id;
@@ -236,6 +237,7 @@ export async function GET(request: Request) {
           const modType = (mod.modname || '').toLowerCase();
           if (modType === 'attendance' && mod.id) {
             attendanceCmidByCourse.set(cid, mod.id);
+            if (mod.instance) attendanceIdByCourse.set(cid, Number(mod.instance));
           }
           if (mod.id) {
             if (mod.instance) {
@@ -712,12 +714,11 @@ export async function GET(request: Request) {
       const mod = (ev.modulename || '').toLowerCase();
       const evType = (ev.eventtype || '').toLowerCase();
       const courseId = Number(ev.courseId || 0);
-      const attendanceId = Number(ev.instance || 0);
+      const attendanceId = attendanceIdByCourse.get(courseId) || Number(ev.instance || 0);
       if (
         (mod === 'attendance' || evType === 'attendance') &&
         courseId &&
-        attendanceId &&
-        (ev.timestart + Number(ev.timeduration || 600)) * 1000 < now
+        attendanceId
       ) {
         attendanceEventsToCheck.set(
           `attendance:${courseId}:${ev.id || ev.timestart}`,
@@ -727,19 +728,19 @@ export async function GET(request: Request) {
     }
 
     const attendedAttendanceEvents = new Set<string>();
+    const missedAttendanceEvents = new Set<string>();
     await Promise.all(
       Array.from(attendanceEventsToCheck.entries()).map(async ([activityId, ev]) => {
         try {
-          const attendedUserIds = await getSubmittedUserIdsForEvent(
-            Number(ev.id) || null,
-            [userId],
-            Number(ev.courseId),
-            ev.name,
-            Number(ev.instance),
-            null,
+          const attendanceId =
+            attendanceIdByCourse.get(Number(ev.courseId)) || Number(ev.instance || 0);
+          const status = await getAttendanceEventStatusForUser(
+            userId,
+            attendanceId,
             ev.timestart * 1000
           );
-          if (attendedUserIds.has(userId)) attendedAttendanceEvents.add(activityId);
+          if (status === 'attended') attendedAttendanceEvents.add(activityId);
+          else if (status === 'absent') missedAttendanceEvents.add(activityId);
         } catch (error) {
           console.warn(`[Moodle] Could not verify attendance for event ${ev.id}:`, error);
         }
@@ -767,11 +768,17 @@ export async function GET(request: Request) {
         ? `${cleanMoodleUrl}/mod/attendance/view.php?id=${attCmid}`
         : `${cleanMoodleUrl}/course/view.php?id=${cid}`;
 
+      const attendanceWasRecorded = attendedAttendanceEvents.has(actKey);
+      const attendanceWasMissed = missedAttendanceEvents.has(actKey);
       let status: MoodleActivityItem['status'] = 'pending';
-      if (now >= openMs && now <= closeMs) {
-        status = 'open_now';
+      if (attendanceWasRecorded) {
+        status = 'completed';
+      } else if (now > closeMs && attendanceWasMissed) {
+        status = 'missed';
       } else if (now > closeMs) {
-        status = attendedAttendanceEvents.has(actKey) ? 'completed' : 'unverified';
+        status = 'unverified';
+      } else if (now >= openMs && !attendanceWasMissed) {
+        status = 'open_now';
       }
 
       activities.push({

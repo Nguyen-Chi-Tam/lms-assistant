@@ -5,6 +5,7 @@ import { NotificationManager } from '@/app/components/ui/NotificationManager';
 import { AuraBackground } from '@/app/components/ui/AuraBackground';
 import { ErrorBoundary } from '@/app/components/ui/ErrorBoundary';
 import { PuterProvider } from '@/app/components/providers/PuterProvider';
+import { MoodleNavigationSync } from '@/app/components/providers/MoodleNavigationSync';
 
 const geist = Geist({ variable: '--font-geist-sans', subsets: ['latin', 'latin-ext'] });
 
@@ -37,6 +38,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="vi" className="dark">
       <body className={geist.variable}>
+        <MoodleNavigationSync />
         <NotificationManager />
         <AuraBackground>
           <ErrorBoundary fallbackTitle="Không thể tải giao diện">

@@ -367,6 +367,75 @@ async function getAttendanceUserIdsViaApi(
   return submittedSet;
 }
 
+export type AttendanceEventStatus = 'attended' | 'absent' | 'unknown';
+
+export async function getAttendanceEventStatusForUser(
+  userId: number,
+  attendanceId: number | null | undefined,
+  eventStartMs: number | null | undefined
+): Promise<AttendanceEventStatus> {
+  const env = runtimeEnv();
+  const { MOODLE_URL } = env;
+  const attendanceToken = env.MOODLE_ATTENDANCE_TOKEN || env.MOODLE_TOKEN;
+  if (!MOODLE_URL || !attendanceToken || !userId || !attendanceId || !eventStartMs) {
+    return 'unknown';
+  }
+
+  const moodleBase = `${MOODLE_URL.replace(/\/$/, '')}/webservice/rest/server.php`;
+  const sessions = await callMoodleWebService<unknown>(
+    moodleBase,
+    attendanceToken,
+    'mod_attendance_get_sessions',
+    { attendanceid: String(attendanceId) }
+  );
+  if (sessions === null) return 'unknown';
+
+  const eventStartSec = Math.floor(eventStartMs / 1000);
+  const matchingSessions = toObjectArray<unknown>(sessions)
+    .map(normalizeAttendanceSession)
+    .filter((session): session is MoodleAttendanceSession => {
+      if (!session?.id || !session.sessdate) return false;
+      if (session.attendanceid != null && Number(session.attendanceid) !== attendanceId) return false;
+      const start = Number(session.sessdate);
+      const duration = Number(session.duration || 0);
+      return (
+        Math.abs(start - eventStartSec) <= 180 ||
+        (start <= eventStartSec + 180 && start + duration >= eventStartSec - 180)
+      );
+    });
+
+  const targetSession = matchingSessions.sort(
+    (a, b) => Math.abs(Number(a.sessdate) - eventStartSec) - Math.abs(Number(b.sessdate) - eventStartSec)
+  )[0];
+  if (!targetSession?.id) return 'unknown';
+
+  const sessionDetails = await callMoodleWebService<unknown>(
+    moodleBase,
+    attendanceToken,
+    'mod_attendance_get_session',
+    { sessionid: String(targetSession.id) }
+  );
+  const session = normalizeAttendanceSession(sessionDetails);
+  const rawLogs = session ? getAttendanceLogs(session) : null;
+  if (rawLogs === null || typeof rawLogs !== 'object') return 'unknown';
+
+  const userLog = toObjectArray<MoodleAttendanceLog>(rawLogs).find(
+    log => Number(log.studentid) === userId
+  );
+  if (!userLog) return 'absent';
+
+  const statusId = Number(userLog.statusid);
+  if (!Number.isFinite(statusId)) return 'unknown';
+  const status = toObjectArray<MoodleAttendanceStatus>(session?.statuses).find(
+    item => Number(item.id) === statusId
+  );
+  if (!status) return 'attended';
+
+  const grade = Number(status.grade);
+  if (!Number.isFinite(grade)) return 'unknown';
+  return grade > 0 ? 'attended' : 'absent';
+}
+
 /**
  * Tra cứu trạng thái nộp bài / điểm danh qua Moodle REST API
  * (Fallback khi MySQL bị chặn eval hoặc không kết nối được).

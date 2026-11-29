@@ -103,6 +103,7 @@ export type DeadlineItem = {
   closeTimestamp?: number;
   url?: string;
   type?: 'homework' | 'exam' | 'quiz' | 'task' | 'manual' | 'attendance';
+  attendanceStatus?: 'pending' | 'open_now';
   modulename?: string;
   eventtype?: string;
   description?: string;
@@ -279,10 +280,36 @@ function Dashboard({
 
   const deadlines = useMemo(() => {
     const now = Date.now();
-    return mergeMoodleDeadlines(moodle?.deadlines ?? [])
+    const scheduledDeadlines = mergeMoodleDeadlines(moodle?.deadlines ?? [])
       .filter(d => (d.closeTimestamp ? d.closeTimestamp > now : d.timestamp > now))
-      .sort((a, b) => a.timestamp - b.timestamp);
-  }, [moodle?.deadlines]);
+    const scheduledAttendanceIds = new Set(
+      scheduledDeadlines
+        .filter(d => d.type === 'attendance')
+        .map(d => `${d.courseId}:${d.id}`)
+    );
+    const activeAttendance = (moodle?.activities ?? [])
+      .filter(
+        activity =>
+          activity.type === 'attendance' &&
+          (activity.status === 'pending' || activity.status === 'open_now') &&
+          (activity.closeTimestamp ?? activity.timestamp) > now &&
+          !scheduledAttendanceIds.has(`${activity.courseId}:${activity.moodleId}`)
+      )
+      .map(activity => ({
+        id: activity.moodleId,
+        name: activity.name,
+        courseId: activity.courseId,
+        courseName: activity.courseName,
+        timestamp: activity.timestamp,
+        openTimestamp: activity.openTimestamp,
+        closeTimestamp: activity.closeTimestamp,
+        url: activity.url,
+        type: 'attendance' as const,
+        attendanceStatus: activity.status === 'open_now' ? 'open_now' as const : 'pending' as const,
+      }));
+
+    return [...scheduledDeadlines, ...activeAttendance].sort((a, b) => a.timestamp - b.timestamp);
+  }, [moodle?.activities, moodle?.deadlines]);
 
   const courses: Course[] =
     moodle?.courses?.length
@@ -612,7 +639,7 @@ function Dashboard({
             {getGreeting(new Date().getHours())}, {profileUser?.fullname || 'Học viên'}
           </h1>
           <p className="subtitle">
-            {courses.length} khóa học · {deadlines.length} hạn nộp sắp tới
+            {courses.length} khóa học · {deadlines.length} hoạt động sắp tới
           </p>
         </div>
         <div className="hero-quick-actions hero-quick-actions-mobile">
@@ -692,14 +719,14 @@ function Dashboard({
           <div className="section-head compact">
             <div>
               <h2>Sắp đến hạn</h2>
-              <p>Lịch nộp bài từ Moodle</p>
+              <p>Bài tập, kiểm tra và điểm danh từ Moodle</p>
             </div>
             <button onClick={openCalendar}>Xem lịch</button>
           </div>
           <div className="deadline-list">
             {deadlines.length === 0 ? (
               <div className="empty-state" style={{ padding: '1.5rem 0', color: '#94a3b8', fontSize: '13px' }}>
-                Không có hạn nộp nào sắp tới.
+                Không có hoạt động nào sắp tới.
               </div>
             ) : (
               deadlines.slice(0, 3).map((d, i) => (
@@ -1461,9 +1488,11 @@ function Deadline({
         <strong>{item.name}</strong>
         <p suppressHydrationWarning>
           {item.courseName} · {timeString}
+          {item.attendanceStatus &&
+            ` · ${item.attendanceStatus === 'open_now' ? 'Đang mở điểm danh' : 'Sắp tới'}`}
         </p>
       </section>
-      {urgent && <em>Gấp</em>}
+      {item.attendanceStatus === 'open_now' ? <em>Đang mở</em> : urgent && <em>Gấp</em>}
     </div>
   );
 }

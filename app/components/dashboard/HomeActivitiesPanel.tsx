@@ -64,6 +64,9 @@ function statusMeta(item: MoodleActivityItem) {
       cls: 'missed',
     };
   }
+  if (item.type === 'attendance') {
+    return { label: 'Sắp tới', cls: 'pending' };
+  }
   return { label: 'Sắp tới', cls: 'pending' };
 }
 
@@ -471,9 +474,13 @@ export function HomeActivitiesPanel({
                   const ctaLabel = !isPending
                     ? act.status === 'completed'
                       ? 'Xem lại trên LMS'
-                      : 'Mở trên LMS'
+                      : act.type === 'attendance' && act.status === 'unverified'
+                        ? 'Kiểm tra điểm danh'
+                        : 'Mở trên LMS'
                     : act.type === 'attendance'
-                      ? 'Điểm danh ngay'
+                      ? act.status === 'open_now'
+                        ? 'Điểm danh ngay'
+                        : 'Xem lịch điểm danh'
                       : act.type === 'quiz'
                         ? 'Vào làm bài thi'
                         : 'Làm & Nộp bài';
