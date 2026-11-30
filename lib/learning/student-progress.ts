@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '@/lib/database/supabase';
 import { runtimeEnv } from '@/db/runtime';
 import { getMoodlePool, getSubmittedEventIdsForUser, isMoodleDbAvailable } from '@/lib/database/moodle-db';
-import { getLatestQuizAnalysis } from '@/lib/learning/learning-artifacts';
+import { getRecentQuizAnalyses } from '@/lib/learning/learning-artifacts';
 import type { ExamResult } from '@/app/types';
 
 /**
@@ -326,14 +326,14 @@ export async function getStudentCourseProgressContext(
     : null;
 
   // 2. Chạy song song: DB Moodle (lịch sử thật) + Firestore + Supabase events (dự phòng)
-  const [moodle, moodleRest, latestQuizAnalysis, supabaseEvents] = await Promise.all([
+  const [moodle, moodleRest, recentQuizAnalyses, supabaseEvents] = await Promise.all([
     courseId ? queryMoodleProgress(userId, courseId, wantAttendance, wantHomework) : Promise.resolve(null),
     courseId
       ? fetchMoodleRestProgress(userId, courseId, wantAttendance, wantHomework).catch(() => null)
       : Promise.resolve(null),
     courseId && wantExam
-      ? getLatestQuizAnalysis({ userId, moodleCourseId: courseId }).catch(() => null)
-      : Promise.resolve(null),
+      ? getRecentQuizAnalyses({ userId, moodleCourseId: courseId, limit: 5 }).catch(() => [])
+      : Promise.resolve([]),
     (async () => {
       if (!courseId || !supabaseAdmin || (!wantAttendance && !wantHomework)) return [] as ProgressEvent[];
       try {
@@ -461,6 +461,27 @@ export async function getStudentCourseProgressContext(
     const feedback = (latestGrade.item.feedback || '').trim();
     if (feedback) gradeLines.push(`- Nhận xét của giảng viên cho đầu điểm này: ${feedback}`);
   }
+  if (recentGrades.length >= 2) {
+    const prevGrade = recentGrades[1];
+    const deltaPct = Math.round((latestGrade.pct - prevGrade.pct) * 10) / 10;
+    const trendWord = deltaPct > 0 ? `TĂNG +${deltaPct}%` : deltaPct < 0 ? `GIẢM ${deltaPct}%` : 'GIỮ NGUYÊN (0%)';
+    gradeLines.push(
+      `- SO SÁNH VỚI BÀI TRƯỚC ĐÓ: "${latestGrade.item.name}" (${latestGrade.pct}%) so với "${prevGrade.item.name}" (${prevGrade.pct}%) → ${trendWord}.`
+    );
+  }
+  if (recentGrades.length > 1) {
+    gradeLines.push(
+      `- LỊCH SỬ CÁC ĐẦU ĐIỂM (${recentGrades.length} bài, mới nhất trước): ${recentGrades
+        .slice(0, 10)
+        .map((g, idx) => {
+          const prev = recentGrades[idx + 1];
+          const delta = prev ? Math.round((g.pct - prev.pct) * 10) / 10 : null;
+          const deltaStr = delta !== null ? ` [${delta > 0 ? `+${delta}` : delta}%]` : '';
+          return `"${g.item.name}" (${g.item.score}/${g.item.maxScore} = ${g.pct}%${deltaStr}, ${fmtDate(g.item.gradedAt)})`;
+        })
+        .join('; ')}.`
+    );
+  }
   if (weakGrades.length > 0) {
     gradeLines.push(
       `- ĐẦU ĐIỂM DƯỚI 65% (lỗ hổng cần củng cố): ${weakGrades
@@ -472,17 +493,54 @@ export async function getStudentCourseProgressContext(
     gradeLines.push('- Không có đầu điểm nào dưới 65%.');
   }
 
+  const latestQuizAnalysis = recentQuizAnalyses[0] ?? null;
+  const previousQuizAnalysis = recentQuizAnalyses[1] ?? null;
+
   if (latestQuizAnalysis) {
     const weakTopics = (latestQuizAnalysis.weakTopics || []).filter(Boolean);
     gradeLines.push(
-      `- Phân tích bài kiểm tra gần nhất "${latestQuizAnalysis.quizName || 'chưa rõ tên'}" (${latestQuizAnalysis.percentage || 'chưa rõ điểm'}): ${
+      `- Phân tích chi tiết bài kiểm tra gần nhất "${latestQuizAnalysis.quizName || 'chưa rõ tên'}" (${latestQuizAnalysis.percentage || 'chưa rõ điểm'}): ${
         weakTopics.length > 0
           ? `chủ đề yếu: ${weakTopics.join(', ')}; sai ${latestQuizAnalysis.wrongCount ?? '?'} câu, sai một phần ${latestQuizAnalysis.partialCount ?? '?'} câu.`
           : latestQuizAnalysis.overview || 'Chưa có danh sách chủ đề yếu.'
       }`
     );
+
+    const wrongQuestions = (latestQuizAnalysis.questionsAnalysis || []).filter(
+      (q) => q.status && q.status.toLowerCase() !== 'correct'
+    );
+    if (wrongQuestions.length > 0) {
+      gradeLines.push(
+        `- CHI TIẾT CÁC CÂU SAI / CHƯA ĐẠT Ở BÀI GẦN NHẤT (${wrongQuestions.length} câu): ${wrongQuestions
+          .slice(0, 6)
+          .map((q) => {
+            const snippet = (q.questionText || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+            const reason = (q.diagnosedReason || q.explanation || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+            return `Câu ${q.slot} ("${snippet}${snippet.length >= 120 ? '…' : ''}")${reason ? ` → Lý do: ${reason}` : ''}`;
+          })
+          .join(' | ')}`
+      );
+    }
+
+    if (previousQuizAnalysis) {
+      const prevWeakSet = new Set((previousQuizAnalysis.weakTopics || []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+      const currWeakSet = new Set(weakTopics.map((t) => t.trim().toLowerCase()).filter(Boolean));
+      const resolvedTopics = (previousQuizAnalysis.weakTopics || []).filter(
+        (t) => t && !currWeakSet.has(t.trim().toLowerCase())
+      );
+      const persistentTopics = weakTopics.filter((t) => prevWeakSet.has(t.trim().toLowerCase()));
+      const newTopics = weakTopics.filter((t) => !prevWeakSet.has(t.trim().toLowerCase()));
+
+      gradeLines.push(
+        `- SO SÁNH PHÂN TÍCH QUIZ VỚI LẦN TRƯỚC ("${previousQuizAnalysis.quizName || 'bài trước'}", ${previousQuizAnalysis.percentage || '?'}, sai ${previousQuizAnalysis.wrongCount ?? '?'} câu): ` +
+          `Đã khắc phục: ${resolvedTopics.length > 0 ? resolvedTopics.join(', ') : 'chưa ghi nhận chủ đề cũ được khắc phục rõ'}; ` +
+          `Vẫn còn yếu: ${persistentTopics.length > 0 ? persistentTopics.join(', ') : 'không có'}; ` +
+          `Điểm yếu mới xuất hiện: ${newTopics.length > 0 ? newTopics.join(', ') : 'không có'}.`
+      );
+    }
+
     if (latestQuizAnalysis.recommendations?.length) {
-      gradeLines.push(`- Gợi ý ôn tập đã lưu: ${latestQuizAnalysis.recommendations.slice(0, 3).join('; ')}.`);
+      gradeLines.push(`- Gợi ý ôn tập đã lưu: ${latestQuizAnalysis.recommendations.slice(0, 4).join('; ')}.`);
     }
   }
 

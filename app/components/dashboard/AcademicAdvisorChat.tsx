@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Pencil,
   Play,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -157,12 +159,13 @@ export function AcademicAdvisorChat({
     notify('Đã xóa lịch sử trò chuyện');
   };
 
-  const sendMessage = async (promptText?: string) => {
+  const sendMessage = async (promptText?: string, baseMessages?: AdvisorMessage[]) => {
     const question = (promptText ?? input).trim();
     if (!question || loading) return;
 
-    const historySnapshot = messages.slice(-8);
-    const nextMessages: AdvisorMessage[] = [...messages, { role: 'user', text: question }];
+    const currentMessages = baseMessages ?? messages;
+    const historySnapshot = currentMessages.slice(-8);
+    const nextMessages: AdvisorMessage[] = [...currentMessages, { role: 'user', text: question }];
     setMessages(nextMessages);
     if (!promptText) setInput('');
     setLoading(true);
@@ -309,6 +312,59 @@ export function AcademicAdvisorChat({
     }
   };
 
+  const persistAfterRemoval = (next: AdvisorMessage[]) => {
+    if (!effectiveUserId) return;
+    if (next.length <= 1) {
+      void fetch(`/api/chat-sessions?userId=${effectiveUserId}&scope=ai_helper`, {
+        method: 'DELETE',
+      }).catch(err => console.warn('[AI Helper] Could not delete chat session:', err));
+    } else {
+      persistMessages(next);
+    }
+  };
+
+  const handleReAnswer = (index: number, promptText: string) => {
+    if (loading) return;
+    const base = messages.slice(0, index);
+    setMessages(base);
+    void sendMessage(promptText, base);
+  };
+
+  const handleDeletePrompt = (index: number) => {
+    if (loading) return;
+    const next = [...messages];
+    if (next[index + 1] && next[index + 1].role === 'ai') {
+      next.splice(index, 2);
+    } else {
+      next.splice(index, 1);
+    }
+    setMessages(next);
+    persistAfterRemoval(next);
+    notify('Đã xóa câu hỏi khỏi cuộc trò chuyện');
+  };
+
+  const handleEditPrompt = (index: number, promptText: string) => {
+    if (loading) return;
+    const next = [...messages];
+    if (next[index + 1] && next[index + 1].role === 'ai') {
+      next.splice(index, 2);
+    } else {
+      next.splice(index, 1);
+    }
+    setMessages(next);
+    persistAfterRemoval(next);
+    setInput(promptText);
+
+    window.setTimeout(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        const len = promptText.length;
+        textareaRef.current.setSelectionRange(len, len);
+        textareaRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 30);
+  };
+
   return (
     <section className="advisor-chat-card" aria-label="AI Helper">
       {toast && (
@@ -338,6 +394,37 @@ export function AcademicAdvisorChat({
                 <span className="advisor-msg-avatar" aria-hidden="true">
                   <Sparkles size={14} />
                 </span>
+              )}
+              {!isAi && (
+                <div className="user-message-actions">
+                  <button
+                    type="button"
+                    className="user-action-btn"
+                    onClick={() => handleReAnswer(idx, msg.text)}
+                    disabled={loading}
+                    title="Trả lời lại"
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="user-action-btn delete"
+                    onClick={() => handleDeletePrompt(idx)}
+                    disabled={loading}
+                    title="Xóa"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="user-action-btn"
+                    onClick={() => handleEditPrompt(idx, msg.text)}
+                    disabled={loading}
+                    title="Chỉnh sửa"
+                  >
+                    <Pencil size={13} />
+                  </button>
+                </div>
               )}
               <div className="advisor-msg-bubble">
                 <div id={`advisor-msg-${idx}`} style={{ minWidth: 0, width: '100%' }}>

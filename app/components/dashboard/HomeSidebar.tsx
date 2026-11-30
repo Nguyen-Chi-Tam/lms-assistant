@@ -16,6 +16,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Megaphone,
+  ChevronRight,
   RotateCcw,
 } from 'lucide-react';
 import type { MoodleUser } from '@/app/types';
@@ -63,9 +64,22 @@ export function HomeSidebar({
   const [events, setEvents] = useState<NotificationItem[]>([]);
   const [showByok, setShowByok] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
   const inFlightRef = useRef(false);
   const prevSyncingRef = useRef(syncing);
+
+  useEffect(() => {
+    setCollapsed(window.localStorage.getItem('home-sidebar-collapsed') === 'true');
+  }, []);
+
+  const toggleCollapsed = () => {
+    setCollapsed(value => {
+      const next = !value;
+      window.localStorage.setItem('home-sidebar-collapsed', String(next));
+      return next;
+    });
+  };
 
   const fetchNotifications = useCallback(async () => {
     let uid = user?.id;
@@ -131,7 +145,7 @@ export function HomeSidebar({
   });
 
   return (
-    <aside className="home-sidebar" aria-label="Điều hướng chính">
+    <aside className={`home-sidebar ${collapsed ? 'collapsed' : ''}`} aria-label="Điều hướng chính">
       <Link
         href="/home"
         className="home-sidebar-brand"
@@ -141,6 +155,17 @@ export function HomeSidebar({
         <img src="/lms-assistant-icon.png" alt="LMS Assistant" />
         <span>LMS Assistant</span>
       </Link>
+
+      <button
+        type="button"
+        className="home-sidebar-collapse"
+        onClick={toggleCollapsed}
+        aria-label={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+        aria-expanded={!collapsed}
+        title={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+      >
+        <ChevronRight size={18} />
+      </button>
 
       <p className="home-sidebar-label">MENU</p>
       <nav

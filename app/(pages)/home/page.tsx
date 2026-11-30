@@ -1395,6 +1395,17 @@ function Dashboard({
 
 /* ── Deadline ────────────────────────────────────────────── */
 
+function formatTimeRemaining(milliseconds: number) {
+  const totalMinutes = Math.max(0, Math.ceil(milliseconds / 60_000));
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+
+  if (days > 0) return `Còn ${days} ngày ${hours} giờ`;
+  if (hours > 0) return `Còn ${hours} giờ ${minutes} phút`;
+  return `Còn ${minutes} phút`;
+}
+
 function Deadline({
   item,
   urgent,
@@ -1404,8 +1415,18 @@ function Deadline({
   urgent?: boolean;
   onOpen?: (item: DeadlineItem) => void;
 }) {
+  const [now, setNow] = useState(() => Date.now());
   const displayDate = new Date(item.closeTimestamp || item.timestamp);
   const hasInterval = Boolean(item.openTimestamp && item.closeTimestamp);
+  const endTimestamp = item.closeTimestamp || item.timestamp;
+  const isInProgress = Boolean(
+    item.openTimestamp && now >= item.openTimestamp && now <= endTimestamp
+  );
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   let timeString = displayDate.toLocaleString('vi-VN', {
     day: '2-digit',
@@ -1492,7 +1513,13 @@ function Deadline({
             ` · ${item.attendanceStatus === 'open_now' ? 'Đang mở điểm danh' : 'Sắp tới'}`}
         </p>
       </section>
-      {item.attendanceStatus === 'open_now' ? <em>Đang mở</em> : urgent && <em>Gấp</em>}
+      {item.attendanceStatus === 'open_now' ? (
+        <em>Đang mở</em>
+      ) : isInProgress ? (
+        <em>Đang diễn ra</em>
+      ) : urgent ? (
+        <em suppressHydrationWarning>{formatTimeRemaining(endTimestamp - now)}</em>
+      ) : null}
     </div>
   );
 }
@@ -1855,10 +1882,12 @@ function Modal({
   title,
   onClose,
   children,
+  className,
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
+  className?: string;
 }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
@@ -1882,7 +1911,7 @@ function Modal({
 
   return createPortal(
     <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}>
-      <section className="modal">
+      <section className={`modal${className ? ` ${className}` : ''}`}>
         <header>
           <h2>{title}</h2>
           <button onClick={onClose}>×</button>
@@ -2386,7 +2415,7 @@ function HomeContent() {
         )}
         {active === 'Thư viện' && <Library notify={notify} />}
         </ErrorBoundary>
-        <SiteFooter />
+        {active === 'Tổng quan' && <SiteFooter />}
       </section>
 
 
@@ -2447,11 +2476,11 @@ function HomeContent() {
       )}
 
       {calendar && (
-        <Modal title="Lịch học & Deadline sắp tới" onClose={() => setCalendar(false)}>
+        <Modal title="Tất cả hoạt động" onClose={() => setCalendar(false)} className="activity-modal">
           <div className="calendar-list">
             {mergedDeadlines.length ? (
               mergedDeadlines
-                .sort((a, b) => a.timestamp - b.timestamp)
+                .sort((a, b) => b.timestamp - a.timestamp)
                 .map(d => <Deadline key={d.id} item={d} onOpen={openHomework} />)
             ) : (
               <div className="empty-state" style={{ padding: '2rem 0' }}>

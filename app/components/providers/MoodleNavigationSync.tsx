@@ -68,6 +68,37 @@ export function MoodleNavigationSync() {
   const pathname = usePathname();
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const root = document.documentElement;
+    let rafId = 0;
+
+    const updateViewportHeight = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        const vv = window.visualViewport;
+        const height = vv ? vv.height : window.innerHeight;
+        if (height > 0) {
+          root.style.setProperty('--app-dvh', `${Math.round(height)}px`);
+        }
+      });
+    };
+
+    updateViewportHeight();
+    window.addEventListener('resize', updateViewportHeight);
+    window.addEventListener('orientationchange', updateViewportHeight);
+    window.visualViewport?.addEventListener('resize', updateViewportHeight);
+    window.visualViewport?.addEventListener('scroll', updateViewportHeight);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updateViewportHeight);
+      window.removeEventListener('orientationchange', updateViewportHeight);
+      window.visualViewport?.removeEventListener('resize', updateViewportHeight);
+      window.visualViewport?.removeEventListener('scroll', updateViewportHeight);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!pathname || pathname === '/login' || pathname === '/home' || pathname === '/course') {
       return;
     }

@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Geist } from 'next/font/google';
 import './globals.css';
 import { NotificationManager } from '@/app/components/ui/NotificationManager';
@@ -9,6 +9,13 @@ import { MoodleNavigationSync } from '@/app/components/providers/MoodleNavigatio
 
 const geist = Geist({ variable: '--font-geist-sans', subsets: ['latin', 'latin-ext'] });
 
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  interactiveWidget: 'resizes-content',
+};
 
 export const metadata: Metadata = {
   title: 'LMS Assistant — Không gian học tập thông minh',

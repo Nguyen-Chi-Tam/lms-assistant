@@ -2,22 +2,24 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRight,
   BarChart3,
-  BookOpen,
   CalendarDays,
-  CheckCircle2,
-  LoaderCircle,
+  History,
   MessageSquare,
   ShieldCheck,
   Sparkles,
   Target,
-  TrendingDown,
   TrendingUp,
 } from 'lucide-react';
 import type { Course, CourseAnalyticsItem, DashboardGradesResponse, ExamResult } from '@/app/types';
 import { useStoredTarget } from '@/app/lib/use-stored-target';
 import { resolveGradeRoute, formatGrade } from '@/app/lib/grade-router';
+import {
+  CourseGradesLineChart,
+  getCourseKey,
+  matchGradeToCourseKey,
+  type CourseAverageBar,
+} from '@/app/components/dashboard/CourseGradesLineChart';
 
 interface HomeLearningDashboardProps {
   courses: Course[];
@@ -27,7 +29,7 @@ interface HomeLearningDashboardProps {
   analyzedAttemptIds?: Set<number>;
   onOpenQuizAnalysis?: (exam: ExamResult) => void;
   onOpenGradeHistory: () => void;
-  onOpenCourse: (course: Course) => void;
+  onOpenCourse?: (course: Course) => void;
 }
 
 type CoursePerformance = {
@@ -39,13 +41,6 @@ type CoursePerformance = {
   trend: number | null;
 };
 
-type UnifiedCourse = {
-  key: string;
-  course: Course;
-  perf: CoursePerformance | null;
-  live: CourseAnalyticsItem | null;
-};
-
 const scoreOf = (grade: ExamResult) => (grade.maxScore ? (grade.score / grade.maxScore) * 10 : 0);
 
 const TARGET_STORAGE_KEY = 'homepage-average-target';
@@ -54,11 +49,14 @@ function formatScore(value: number | null) {
   return value === null ? '—' : value.toFixed(1);
 }
 
-function trendLabel(trend: CourseAnalyticsItem['grade_summary']['trend']) {
-  if (trend === 'improving') return 'Đang cải thiện';
-  if (trend === 'declining') return 'Cần chú ý';
-  if (trend === 'stable') return 'Ổn định';
-  return 'Chưa đủ dữ liệu';
+function isSameGrade(a: ExamResult, b: ExamResult): boolean {
+  if (a.id && b.id && a.id === b.id) return true;
+  if (a.attemptId && b.attemptId && a.attemptId === b.attemptId) return true;
+  return (
+    a.courseId === b.courseId &&
+    a.name === b.name &&
+    (a.gradedAt ?? 0) === (b.gradedAt ?? 0)
+  );
 }
 
 export function HomeLearningDashboard({
@@ -69,16 +67,12 @@ export function HomeLearningDashboard({
   analyzedAttemptIds,
   onOpenQuizAnalysis,
   onOpenGradeHistory,
-  onOpenCourse,
 }: HomeLearningDashboardProps) {
   const [target, saveTarget] = useStoredTarget(TARGET_STORAGE_KEY);
+  const [selectedCourseKey, setSelectedCourseKey] = useState<string>('all');
   const [liveData, setLiveData] = useState<DashboardGradesResponse | null>(null);
-  const [liveLoading, setLiveLoading] = useState(true);
-  const [liveError, setLiveError] = useState<string | null>(null);
 
   const loadLiveGrades = useCallback(async () => {
-    setLiveLoading(true);
-    setLiveError(null);
     try {
       const token = window.localStorage.getItem('moodleToken');
       const response = await fetch('/api/dashboard/grades?force=true', {
@@ -86,13 +80,11 @@ export function HomeLearningDashboard({
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       const payload = (await response.json()) as DashboardGradesResponse;
-      if (!response.ok && payload.mode !== 'demo') throw new Error(payload.error || 'Không thể tải bảng điểm.');
-      setLiveData(payload);
-      if (payload.error && payload.mode !== 'demo') setLiveError(payload.error);
-    } catch (loadError) {
-      setLiveError(loadError instanceof Error ? loadError.message : 'Không thể tải bảng điểm.');
-    } finally {
-      setLiveLoading(false);
+      if (response.ok || payload.mode === 'demo') {
+        setLiveData(payload);
+      }
+    } catch {
+      // keep local grades if live sync fails
     }
   }, []);
 
@@ -114,60 +106,47 @@ export function HomeLearningDashboard({
         const average = normalized.length ? normalized.reduce((sum, score) => sum + score, 0) / normalized.length : null;
         const first = normalized[0] ?? null;
         const latest = normalized.at(-1) ?? null;
-        return { course, grades: courseGrades, average, first, latest, trend: first !== null && latest !== null ? latest - first : null };
+        return {
+          course,
+          grades: courseGrades,
+          average,
+          first,
+          latest,
+          trend: first !== null && latest !== null ? latest - first : null,
+        };
       }),
     [courses, grades]
   );
 
   const liveCourses = useMemo<CourseAnalyticsItem[]>(() => liveData?.courses ?? [], [liveData]);
 
-  // One row per course: home-grade history (0-10) merged with the live LMS analytics.
-  const rows = useMemo<UnifiedCourse[]>(() => {
-    const index = new Map<string, CourseAnalyticsItem>();
+  // Course filter options & average bars (merging local grades with live LMS fallback)
+  const courseFilterOptions = useMemo<CourseAverageBar[]>(() => {
+    const liveIndex = new Map<string, CourseAnalyticsItem>();
     for (const item of liveCourses) {
-      if (item.courseId) index.set(`id:${item.courseId}`, item);
-      if (item.courseCode) index.set(`code:${item.courseCode.toLowerCase().trim()}`, item);
-      if (item.courseName) index.set(`name:${item.courseName.toLowerCase().trim()}`, item);
+      if (item.courseId) liveIndex.set(`id:${item.courseId}`, item);
+      if (item.courseCode) liveIndex.set(`code:${item.courseCode.toLowerCase().trim()}`, item);
+      if (item.courseName) liveIndex.set(`name:${item.courseName.toLowerCase().trim()}`, item);
     }
-    const lookup = (course: Course) =>
-      (course.id ? index.get(`id:${course.id}`) : undefined) ||
-      (course.code ? index.get(`code:${course.code.toLowerCase().trim()}`) : undefined) ||
-      (course.name ? index.get(`name:${course.name.toLowerCase().trim()}`) : undefined) ||
-      null;
 
-    const matchedLive = new Set<CourseAnalyticsItem>();
-    const merged: UnifiedCourse[] = performances.map(perf => {
-      const live = lookup(perf.course);
-      if (live) matchedLive.add(live);
-      return { key: `course-${perf.course.id ?? perf.course.code}`, course: perf.course, perf, live };
+    return performances.map(perf => {
+      const live =
+        (perf.course.id ? liveIndex.get(`id:${perf.course.id}`) : undefined) ||
+        (perf.course.code ? liveIndex.get(`code:${perf.course.code.toLowerCase().trim()}`) : undefined) ||
+        (perf.course.name ? liveIndex.get(`name:${perf.course.name.toLowerCase().trim()}`) : undefined);
+      const liveAvg10 = live?.grade_summary?.average_pct != null ? live.grade_summary.average_pct / 10 : null;
+      return {
+        key: getCourseKey(perf.course),
+        code: perf.course.code || perf.course.name.slice(0, 8).toUpperCase(),
+        name: perf.course.name,
+        color: perf.course.color,
+        average: perf.average ?? liveAvg10,
+        count: perf.grades.length,
+      };
     });
-
-    for (const live of liveCourses) {
-      if (matchedLive.has(live)) continue;
-      const code = live.courseCode || live.courseName.slice(0, 6).toUpperCase();
-      merged.push({
-        key: `live-${live.courseId}`,
-        course: {
-          id: live.courseId,
-          code,
-          name: live.courseName,
-          progress: 0,
-          color: '#9f1d35',
-          icon: code.slice(0, 2).toUpperCase(),
-          next: 'Khóa học Moodle',
-        },
-        perf: null,
-        live,
-      });
-    }
-
-    return merged;
   }, [performances, liveCourses]);
 
   const scoredCourses = performances.filter(item => item.average !== null);
-  const scoredRows = rows.filter(
-    row => (row.perf?.average ?? null) !== null || row.live?.grade_summary.average_pct != null
-  ).length;
   const overallAverage = scoredCourses.length
     ? scoredCourses.reduce((sum, item) => sum + (item.average || 0), 0) / scoredCourses.length
     : null;
@@ -175,49 +154,37 @@ export function HomeLearningDashboard({
     (best, item) => (!best || (item.average || 0) > (best.average || 0) ? item : best),
     null
   );
-  const weakest = scoredCourses.reduce<CoursePerformance | null>(
-    (worst, item) => (!worst || (item.average || 0) < (worst.average || 0) ? item : worst),
-    null
-  );
   const improving = scoredCourses.filter(item => (item.trend || 0) > 0.2).length;
   const declining = scoredCourses.filter(item => (item.trend || 0) < -0.2).length;
   const targetGap = overallAverage === null ? 0 : overallAverage - target;
-  const averageStatus = overallAverage === null ? null : overallAverage >= target ? 'pass' : overallAverage >= target - 2 ? 'close' : 'fail';
+  const averageStatus =
+    overallAverage === null ? null : overallAverage >= target ? 'pass' : overallAverage >= target - 2 ? 'close' : 'fail';
 
-  const strengthsAndWeaknesses = useMemo(() => {
-    const strengthsList: Array<{ course: string; detail: string; score: number }> = [];
-    const weaknessesList: Array<{ course: string; detail: string; score: number | null }> = [];
+  // Section 3: Next 6 grades that came after latestResult, filtered by selectedCourseKey
+  const recentFollowingGrades = useMemo(() => {
+    const sorted = [...grades].sort((a, b) => (b.gradedAt || 0) - (a.gradedAt || 0));
+    const filtered =
+      selectedCourseKey === 'all'
+        ? sorted
+        : sorted.filter(g => matchGradeToCourseKey(g, courses) === selectedCourseKey);
 
-    for (const row of rows) {
-      const avg10 = row.perf?.average ?? (row.live?.grade_summary.average_pct != null ? row.live.grade_summary.average_pct / 10 : null);
-      const latestItem = [...(row.perf?.grades ?? [])].sort((a, b) => (b.gradedAt || 0) - (a.gradedAt || 0))[0];
-      if (avg10 !== null && avg10 >= 8.0) {
-        strengthsList.push({
-          course: row.course.name,
-          detail: latestItem ? `${latestItem.name} (${formatGrade(latestItem.score)}/${formatGrade(latestItem.maxScore)})` : `Trung bình ${avg10.toFixed(1)}/10`,
-          score: avg10,
-        });
-      } else if (avg10 !== null && avg10 < Math.max(6.5, target)) {
-        weaknessesList.push({
-          course: row.course.name,
-          detail: latestItem ? `${latestItem.name} (${formatGrade(latestItem.score)}/${formatGrade(latestItem.maxScore)})` : `Trung bình ${avg10.toFixed(1)}/10`,
-          score: avg10,
-        });
-      }
-      for (const g of row.perf?.grades ?? []) {
-        const s10 = scoreOf(g);
-        if (s10 < 6.5 && !weaknessesList.some(w => w.course === row.course.name)) {
-          weaknessesList.push({
-            course: row.course.name,
-            detail: `${g.name} (${formatGrade(g.score)}/${formatGrade(g.maxScore)})`,
-            score: s10,
-          });
-        }
-      }
+    const withoutLatest = latestResult
+      ? filtered.filter(g => !isSameGrade(g, latestResult))
+      : filtered;
+
+    return {
+      items: withoutLatest.slice(0, 6),
+      totalFiltered: filtered.length,
+    };
+  }, [grades, courses, selectedCourseKey, latestResult]);
+
+  const courseColorMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of courses) {
+      map.set(getCourseKey(c), c.color);
     }
-
-    return { strengthsList, weaknessesList };
-  }, [rows, target]);
+    return map;
+  }, [courses]);
 
   return (
     <section className="home-learning-dashboard" aria-labelledby="home-learning-dashboard-title">
@@ -226,35 +193,85 @@ export function HomeLearningDashboard({
           <h2 id="home-learning-dashboard-title">Bảng điểm</h2>
           <p>
             Tổng hợp kết quả học tập theo khóa học
-            {liveData?.syncedAt ? ` · Cập nhật ${new Date(liveData.syncedAt).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}
+            {liveData?.syncedAt
+              ? ` · Cập nhật ${new Date(liveData.syncedAt).toLocaleString('vi-VN', {
+                  day: '2-digit',
+                  month: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}`
+              : ''}
           </p>
         </div>
         <div className="home-learning-dashboard-head-actions">
           <button type="button" className="home-learning-dashboard-history" onClick={onOpenGradeHistory}>
-            <BarChart3 size={14} /> Chi tiết điểm
+            <BarChart3 size={14} /> Tất cả điểm ({grades.length})
           </button>
         </div>
       </div>
 
+      {/* 1. Average score */}
       <div className="home-learning-dashboard-summary">
         <div className="home-learning-score-card primary">
           <span>Điểm trung bình</span>
-          <strong className={averageStatus ? `home-learning-avg-${averageStatus}` : ''}>{formatScore(overallAverage)}<small>/10</small></strong>
-          <div className={`home-learning-progress ${averageStatus || ''}`}><i style={{ width: `${Math.min(100, Math.max(0, (overallAverage || 0) * 10))}%` }} /></div>
+          <strong className={averageStatus ? `home-learning-avg-${averageStatus}` : ''}>
+            {formatScore(overallAverage)}
+            <small>/10</small>
+          </strong>
+          <div className={`home-learning-progress ${averageStatus || ''}`}>
+            <i style={{ width: `${Math.min(100, Math.max(0, (overallAverage || 0) * 10))}%` }} />
+          </div>
           <em>{targetGap >= 0 ? `Đạt mục tiêu (+${targetGap.toFixed(1)})` : `Thiếu ${Math.abs(targetGap).toFixed(1)} điểm`}</em>
         </div>
         <div className="home-learning-score-card">
           <span>Môn cao nhất</span>
-          <strong className="home-learning-course-value">{strongest ? strongest.course.code || strongest.course.name : '—'}</strong>
+          <strong className="home-learning-course-value">
+            {strongest ? strongest.course.code || strongest.course.name : '—'}
+          </strong>
           <em>{strongest ? `${formatScore(strongest.average)}/10` : 'Chưa có dữ liệu'}</em>
         </div>
         <div className="home-learning-score-card">
           <span>Xu hướng</span>
-          <strong className="home-learning-trend-value"><TrendingUp size={18} /> {improving} cải thiện</strong>
+          <strong className="home-learning-trend-value">
+            <TrendingUp size={18} /> {improving} cải thiện
+          </strong>
           <em>{declining} môn cần chú ý</em>
         </div>
       </div>
 
+      <div className="home-learning-target">
+        <div>
+          <div className="home-learning-panel-title">
+            <Target size={16} /> Mục tiêu điểm trung bình
+            <span style={{ marginLeft: '6px', color: target <= 6.0 ? '#34d399' : '#e06c82', fontWeight: 600 }}>
+              ({target <= 6.0 ? '> 5.0' : '> 8.0'})
+            </span>
+          </div>
+          <p>{target <= 6.0 ? 'Mức qua môn (> 5.0)' : 'Mức giỏi / xuất sắc (> 8.0)'}</p>
+        </div>
+        <div className="home-learning-target-presets">
+          <button
+            type="button"
+            className={`home-learning-target-btn ${target <= 6.0 ? 'active pass-mode' : ''}`}
+            onClick={() => saveTarget(5.0)}
+            title="Mục tiêu qua môn (> 5.0)"
+          >
+            <ShieldCheck size={14} />
+            <span>Qua môn (&gt; 5.0)</span>
+          </button>
+          <button
+            type="button"
+            className={`home-learning-target-btn ${target > 6.0 ? 'active excel-mode' : ''}`}
+            onClick={() => saveTarget(8.0)}
+            title="Mục tiêu xuất sắc (> 8.0)"
+          >
+            <Sparkles size={14} />
+            <span>Xuất sắc (&gt; 8.0)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Latest grades */}
       {latestResult && (
         <div className="home-learning-latest-card">
           <div className="home-learning-latest-left">
@@ -276,7 +293,7 @@ export function HomeLearningDashboard({
             {latestResult.feedback && latestResult.feedback !== '-' && (
               <div className="home-learning-latest-feedback">
                 <MessageSquare size={13} style={{ flexShrink: 0, marginTop: '2px' }} />
-                <span>"{latestResult.feedback}"</span>
+                <span>&ldquo;{latestResult.feedback}&rdquo;</span>
               </div>
             )}
           </div>
@@ -335,154 +352,115 @@ export function HomeLearningDashboard({
         </div>
       )}
 
-      <div className="home-learning-target">
-        <div>
+      {/* 3. Next 6 grades after latest + course filter + modal button */}
+      <div className="home-learning-recent-section">
+        <div className="home-learning-recent-head">
           <div className="home-learning-panel-title">
-            <Target size={16} /> Mục tiêu điểm trung bình
-            <span style={{ marginLeft: '6px', color: target <= 6.0 ? '#34d399' : '#e06c82', fontWeight: 600 }}>
-              ({target <= 6.0 ? '> 5.0' : '> 8.0'})
+            <History size={16} /> 6 đầu điểm tiếp theo
+            <span className="home-learning-panel-meta">
+              {recentFollowingGrades.items.length}/{recentFollowingGrades.totalFiltered} đầu điểm
             </span>
           </div>
-          <p>
-            {target <= 6.0 ? 'Mức qua môn (> 5.0)' : 'Mức giỏi / xuất sắc (> 8.0)'}
+
+          <div className="home-learning-recent-actions">
+            <div className="home-learning-chart-filters" role="tablist" aria-label="Lọc điểm và biểu đồ theo khóa học">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedCourseKey === 'all'}
+                className={`home-learning-chart-filter ${selectedCourseKey === 'all' ? 'active' : ''}`}
+                onClick={() => setSelectedCourseKey('all')}
+              >
+                Tất cả ({grades.length})
+              </button>
+              {courseFilterOptions.map(opt => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedCourseKey === opt.key}
+                  className={`home-learning-chart-filter ${selectedCourseKey === opt.key ? 'active' : ''}`}
+                  onClick={() => setSelectedCourseKey(opt.key)}
+                  title={opt.name}
+                >
+                  <span className="home-learning-chart-dot" style={{ background: opt.color }} />
+                  <span>{opt.code}</span>
+                  <small>{opt.count}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {recentFollowingGrades.items.length === 0 ? (
+          <p className="home-learning-empty">
+            {selectedCourseKey === 'all'
+              ? 'Chưa có thêm đầu điểm nào sau bài thi mới nhất.'
+              : 'Không có thêm đầu điểm nào cho khóa học này.'}
           </p>
-        </div>
-        <div className="home-learning-target-presets">
-          <button
-            type="button"
-            className={`home-learning-target-btn ${target <= 6.0 ? 'active pass-mode' : ''}`}
-            onClick={() => saveTarget(5.0)}
-            title="Mục tiêu qua môn (> 5.0)"
-          >
-            <ShieldCheck size={14} />
-            <span>Qua môn (&gt; 5.0)</span>
-          </button>
-          <button
-            type="button"
-            className={`home-learning-target-btn ${target > 6.0 ? 'active excel-mode' : ''}`}
-            onClick={() => saveTarget(8.0)}
-            title="Mục tiêu xuất sắc (> 8.0)"
-          >
-            <Sparkles size={14} />
-            <span>Xuất sắc (&gt; 8.0)</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="home-learning-courses">
-        <div className="home-learning-panel-title">
-          <BookOpen size={16} /> Phân tích theo khóa học
-          <span className="home-learning-panel-meta">
-            {liveLoading && <LoaderCircle className="quick-test-spin" size={12} />}
-            {liveLoading ? 'Đang đồng bộ điểm LMS…' : `${scoredRows}/${rows.length} có điểm`}
-          </span>
-        </div>
-        {liveError && <p role="alert" className="home-learning-empty">{liveError}</p>}
-        {rows.length === 0 ? (
-          <p className="home-learning-empty">Chưa có khóa học để phân tích. Hãy đồng bộ Moodle.</p>
         ) : (
-          rows.map(item => {
-            const courseGrades = item.perf?.grades ?? [];
-            const liveSummary = item.live?.grade_summary;
-            const liveAverage10 =
-              liveSummary?.average_pct != null ? liveSummary.average_pct / 10 : null;
-            const displayAverage = item.perf?.average ?? liveAverage10;
-            const score = displayAverage ?? 0;
-            const trendValue = item.perf?.trend ?? null;
-            const isImproving = trendValue !== null ? trendValue > 0.2 : liveSummary?.trend === 'improving';
-            const isDeclining = trendValue !== null ? trendValue < -0.2 : liveSummary?.trend === 'declining';
-            const signalText =
-              trendValue !== null
-                ? isImproving
-                  ? `+${trendValue.toFixed(1)} điểm`
-                  : isDeclining
-                    ? `${trendValue.toFixed(1)} điểm`
-                    : 'Ổn định'
-                : liveSummary
-                  ? `${trendLabel(liveSummary.trend)}${liveSummary.delta != null ? ` (${liveSummary.delta > 0 ? '+' : ''}${liveSummary.delta}%)` : ''}`
-                  : 'Chưa đủ dữ liệu';
+          <div className="home-learning-recent-list">
+            {recentFollowingGrades.items.map((item, idx) => {
+              const key = matchGradeToCourseKey(item, courses);
+              const color = courseColorMap.get(key) || '#e06c82';
+              const s10 = scoreOf(item);
+              const isAnalyzed = !!item.attemptId && analyzedAttemptIds?.has(Number(item.attemptId));
+              const route = onOpenQuizAnalysis ? resolveGradeRoute(item, !!isAnalyzed) : null;
 
-            return (
-              <div className="home-learning-course-item" key={item.key}>
-                <div className="home-learning-course-row">
-                  <div className="home-learning-course-main">
-                    <span className="home-learning-course-dot" style={{ background: item.course.color }} />
-                    <div>
-                      <strong>{item.course.name}</strong>
-                      <small>
-                        {item.course.code || 'Moodle'} · {courseGrades.length} đầu điểm
-                        {courseGrades.length > 0
-                          ? ` · Mới nhất: ${courseGrades[courseGrades.length - 1].name} (${formatGrade(courseGrades[courseGrades.length - 1].score)}/${formatGrade(courseGrades[courseGrades.length - 1].maxScore)})`
-                          : ''}
-                        {liveSummary ? ` · ${liveSummary.strengths.length} điểm mạnh · ${liveSummary.weaknesses.length} cần củng cố` : ''}
-                      </small>
+              return (
+                <div className="home-learning-recent-row" key={`${item.id}-${item.attemptId ?? idx}`}>
+                  <div className="home-learning-recent-main">
+                    <span className="home-learning-course-dot" style={{ background: color }} />
+                    <span className="result-course-code">{(item.courseCode || 'MOODLE').toUpperCase()}</span>
+                    <div className="home-learning-recent-title-wrap">
+                      <strong title={item.name}>{item.name}</strong>
+                      <small>{item.courseName}</small>
                     </div>
                   </div>
-                  <div className="home-learning-course-average">
-                    <strong>{formatScore(displayAverage)}<small>/10</small></strong>
-                    <i><u style={{ width: `${Math.min(100, Math.max(0, score * 10))}%`, background: item.course.color }} /></i>
-                  </div>
-                  <div className={`home-learning-course-signal ${isImproving ? 'improving' : isDeclining ? 'declining' : ''}`}>
-                    {isImproving ? <TrendingUp size={13} /> : isDeclining ? <TrendingDown size={13} /> : <CheckCircle2 size={13} />}
-                    {signalText}
+
+                  <div className="home-learning-recent-meta">
+                    {item.gradedAt && (
+                      <span className="home-learning-recent-date">
+                        <CalendarDays size={12} />
+                        {new Date(item.gradedAt).toLocaleDateString('vi-VN', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          year: 'numeric',
+                        })}
+                      </span>
+                    )}
+                    <span className={`home-learning-recent-score ${item.passed ? 'pass' : 'fail'}`}>
+                      {s10.toFixed(1)}/10
+                      <small>({formatGrade(item.score)}/{formatGrade(item.maxScore)})</small>
+                    </span>
+                    {onOpenQuizAnalysis && route && (
+                      <button
+                        type="button"
+                        className="home-learning-recent-ai-btn"
+                        onClick={() => onOpenQuizAnalysis(item)}
+                        title={route.buttonTooltip}
+                      >
+                        <Sparkles size={12} />
+                      </button>
+                    )}
                   </div>
                 </div>
-              </div>
-            );
-          })
+              );
+            })}
+          </div>
         )}
       </div>
 
-      <div className="home-learning-sw-grid">
-        <article className="home-learning-sw-card strength">
-          <div className="home-learning-panel-title">
-            <TrendingUp size={15} /> Điểm mạnh ({strengthsAndWeaknesses.strengthsList.length})
-          </div>
-          {strengthsAndWeaknesses.strengthsList.length === 0 ? (
-            <p className="home-learning-empty">Chưa có môn đạt từ 8.0 trở lên.</p>
-          ) : (
-            <ul className="home-learning-sw-list">
-              {strengthsAndWeaknesses.strengthsList.map((s, i) => (
-                <li key={i}>
-                  <strong>{s.course}</strong>
-                  <span>{s.detail}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </article>
-
-        <article className="home-learning-sw-card weakness">
-          <div className="home-learning-panel-title">
-            <TrendingDown size={15} /> Cần cải thiện ({strengthsAndWeaknesses.weaknessesList.length})
-          </div>
-          {strengthsAndWeaknesses.weaknessesList.length === 0 ? (
-            <p className="home-learning-empty">Không có môn dưới mục tiêu.</p>
-          ) : (
-            <ul className="home-learning-sw-list">
-              {strengthsAndWeaknesses.weaknessesList.map((w, i) => (
-                <li key={i}>
-                  <strong>{w.course}</strong>
-                  <span>{w.detail}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </article>
-      </div>
-
-      <div className="home-learning-recommendation">
-        <div className="home-learning-recommendation-icon"><Target size={18} /></div>
-        <div>
-          <strong>Đề xuất ưu tiên</strong>
-          <p>
-            {weakest
-              ? `Tập trung ôn ${weakest.course.name} để nâng điểm trên ${target.toFixed(1)}.`
-              : 'Chưa đủ dữ liệu điểm để đề xuất.'}
-          </p>
-        </div>
-        {weakest && <button type="button" onClick={() => onOpenCourse(weakest.course)}>Ôn tập <ArrowRight size={14} /></button>}
-      </div>
+      {/* 4. Chart (Column for all courses, Line for specific course) sharing the same filter */}
+      <CourseGradesLineChart
+        courses={courses}
+        grades={grades}
+        courseAverages={courseFilterOptions}
+        target={target}
+        selectedCourseKey={selectedCourseKey}
+        onSelectCourseKey={setSelectedCourseKey}
+        hideFilters
+      />
     </section>
   );
 }

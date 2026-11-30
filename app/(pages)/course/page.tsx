@@ -3197,6 +3197,7 @@ function CourseDetailContent() {
         sources={courseSources}
       />
       <CourseTopBar
+        autoHideMobile
         search={search}
         onSearchChange={setSearch}
         searchRef={searchRef}

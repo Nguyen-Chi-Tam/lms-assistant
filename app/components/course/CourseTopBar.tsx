@@ -44,6 +44,7 @@ export interface CourseTopBarProps {
   activeMenuKey?: string;
   onSelectMenu?: (key: string) => void;
   onLogoClick?: () => void;
+  autoHideMobile?: boolean;
 }
 
 export function CourseTopBar({
@@ -62,12 +63,15 @@ export function CourseTopBar({
   onOpenNotification,
   onOpenByok,
   onLogoClick,
+  autoHideMobile = false,
 }: CourseTopBarProps) {
   const pathname = usePathname();
+  const headerRef = useRef<HTMLElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
   const [dbEvents, setDbEvents] = useState<NotificationItem[]>([]);
   const [avatarError, setAvatarError] = useState(false);
   const [showByok, setShowByok] = useState(false);
+  const [mobileVisible, setMobileVisible] = useState(false);
   const prevSyncingRef = useRef(syncing);
   const lastNotifFetchRef = useRef(0);
   const notifFetchInFlightRef = useRef(false);
@@ -153,11 +157,83 @@ export function CourseTopBar({
     return () => window.removeEventListener('focus', retryWhenFocused);
   }, [notifications, notificationPermission, onRequestNotificationPermission]);
 
+  useEffect(() => {
+    if (!autoHideMobile || typeof window === 'undefined') return;
+
+    const mq = window.matchMedia('(max-width: 768px)');
+    let startX = 0;
+    let startY = 0;
+    let trackingTopSwipe = false;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (!mq.matches || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      // Track swipes starting in the top interaction zone (<= 110px) or anywhere when header is open
+      trackingTopSwipe = startY <= 110 || mobileVisible;
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!mq.matches || !trackingTopSwipe || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const deltaX = touch.clientX - startX;
+      const deltaY = touch.clientY - startY;
+
+      if (Math.abs(deltaY) < 22 || Math.abs(deltaY) <= Math.abs(deltaX) * 1.15) return;
+
+      if (!mobileVisible && startY <= 110) {
+        // Reveal when swiping up or pulling down at the top zone
+        setMobileVisible(true);
+        trackingTopSwipe = false;
+      } else if (mobileVisible && deltaY < -22 && !notifications && !showByok) {
+        // Hide when swiping up while visible
+        setMobileVisible(false);
+        trackingTopSwipe = false;
+      }
+    };
+
+    const handleTouchEnd = () => {
+      trackingTopSwipe = false;
+    };
+
+    const handlePointerDownOutside = (e: MouseEvent | TouchEvent) => {
+      if (!mq.matches || !mobileVisible || notifications || showByok) return;
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setMobileVisible(false);
+      }
+    };
+
+    const handleMediaChange = (e: MediaQueryListEvent) => {
+      if (!e.matches) setMobileVisible(false);
+    };
+
+    document.addEventListener('touchstart', handleTouchStart, { passive: true });
+    document.addEventListener('touchmove', handleTouchMove, { passive: true });
+    document.addEventListener('touchend', handleTouchEnd, { passive: true });
+    document.addEventListener('mousedown', handlePointerDownOutside);
+    document.addEventListener('touchstart', handlePointerDownOutside, { passive: true });
+    mq.addEventListener('change', handleMediaChange);
+
+    return () => {
+      document.removeEventListener('touchstart', handleTouchStart);
+      document.removeEventListener('touchmove', handleTouchMove);
+      document.removeEventListener('touchend', handleTouchEnd);
+      document.removeEventListener('mousedown', handlePointerDownOutside);
+      document.removeEventListener('touchstart', handlePointerDownOutside);
+      mq.removeEventListener('change', handleMediaChange);
+    };
+  }, [autoHideMobile, mobileVisible, notifications, showByok]);
+
   const initials = (displayName || 'User').slice(0, 2).toUpperCase();
   const showDesktopNav = pathname !== '/home';
 
   return (
-    <header className="course-topbar-root" aria-label="Thanh điều hướng">
+    <header
+      ref={headerRef}
+      className={`course-topbar-root${autoHideMobile ? ' course-topbar-autohide-mobile' : ''}${autoHideMobile && mobileVisible ? ' is-mobile-visible' : ''}`}
+      aria-label="Thanh điều hướng"
+    >
       {/* Left: Brand Logo & Standard Top Navigation */}
       <div className="course-topbar-left">
         <Link href="/home" className="course-topbar-brand" title="Về trang chủ" onClick={onLogoClick}>

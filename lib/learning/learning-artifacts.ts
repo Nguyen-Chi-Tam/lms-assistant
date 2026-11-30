@@ -288,29 +288,39 @@ export async function getLearningArtifacts(params: {
   return [];
 }
 
-export async function getLatestQuizAnalysis(params: {
+export async function getRecentQuizAnalyses(params: {
   userId?: number;
   moodleCourseId?: number;
-}): Promise<QuizAnalysisData | null> {
+  limit?: number;
+}): Promise<QuizAnalysisData[]> {
   const artifacts = await getLearningArtifacts({
     userId: params.userId,
     moodleCourseId: params.moodleCourseId,
     artifactType: 'quiz_analysis',
-    limit: 1,
+    limit: params.limit ?? 5,
   });
 
-  if (artifacts && artifacts.length > 0) {
-    const item = artifacts[0];
-    const content = (item.content_data || item.contentData) as unknown as QuizAnalysisData;
+  if (!Array.isArray(artifacts) || artifacts.length === 0) return [];
+
+  const result: QuizAnalysisData[] = [];
+  for (const item of artifacts as Array<{ id?: string; content_data?: unknown; contentData?: unknown }>) {
+    const content = (item.content_data || item.contentData) as QuizAnalysisData | undefined;
     if (content) {
-      return {
+      result.push({
         ...content,
         id: item.id,
-      };
+      });
     }
   }
+  return result;
+}
 
-  return null;
+export async function getLatestQuizAnalysis(params: {
+  userId?: number;
+  moodleCourseId?: number;
+}): Promise<QuizAnalysisData | null> {
+  const list = await getRecentQuizAnalyses({ ...params, limit: 1 });
+  return list[0] ?? null;
 }
 
 export async function getQuizAnalysisByAttempt(

@@ -243,16 +243,14 @@ export async function POST(request: Request) {
           ? 'STUDENT_PROGRESS'
           : reformulatedIntent === 'off_topic'
             ? 'OUT_OF_SCOPE'
-            : !needsReformulation
-              ? 'COURSE_DOCS'
-              : undefined,
+            : undefined,
     });
 
     const isStudentProgress = scopeCheck.intent === 'STUDENT_PROGRESS';
 
     // Tầng 0 nhưng chỉ trả đúng khía cạnh sinh viên hỏi (không lan sang phần khác).
     const progressFocus = {
-      exam: /kiểm tra|bài thi|trắc nghiệm|điểm|lỗi sai|hổng|yếu|chỗ sai|cải thiện|phân tích/i.test(question),
+      exam: /kiểm tra|bài thi|trắc nghiệm|quiz|điểm|lỗi sai|hổng|yếu|chỗ sai|cải thiện|phân tích|tiến bộ|so với|lần trước|bài trước|tăng|giảm|xu hướng|so sánh/i.test(question),
       attendance: /điểm danh|vắng|chuyên cần|đi học|buổi học/i.test(question),
       homework: /bài tập|nộp|hạn nộp|deadline|quá hạn|sắp hạn|sắp tới/i.test(question),
     };
@@ -1101,7 +1099,10 @@ export async function POST(request: Request) {
 
     const progressRules: string[] = [];
     if (progressFocus.exam) {
-      progressRules.push(`Về bài kiểm tra & lỗ hổng kiến thức: Chỉ rõ bài nào hoặc chủ đề nào đang đạt điểm thấp (< 6.5/10 hoặc < 65%), phân tích ngắn gọn phần kiến thức cần củng cố và gợi ý sinh viên mở tab "Không gian học tập" -> dùng chế độ "Tạo đề trắc nghiệm (Tập trung vào chỗ sai)" hoặc chơi 1 lượt "Soi lỗi 1 chạm" để lấp lỗ hổng đó.`);
+      progressRules.push(`Về bài kiểm tra, tiến bộ & lỗ hổng kiến thức:
+   a) Tiến bộ so với bài trước: Đối chiếu trực tiếp điểm số, tỷ lệ đúng và các chủ đề đã khắc phục (hoặc giảm) giữa bài kiểm tra mới nhất với bài kiểm tra liền trước trong dữ liệu thực tế. Nếu chỉ có 1 bài, nói rõ chưa có bài trước để so sánh.
+   b) Điểm yếu & lỗ hổng hiện tại: Chỉ rõ bài nào, chủ đề yếu nào hoặc câu sai cụ thể nào đang cần củng cố (dựa trên dữ liệu phân tích quiz và các đầu điểm dưới 65%).
+   c) Cách cải thiện cụ thể: Đưa ra lộ trình/hành động ôn tập bám sát các chủ đề yếu đó và gợi ý sinh viên mở tab "Luyện tập" -> dùng chế độ "Tạo đề trắc nghiệm (Tập trung vào chỗ sai)" hoặc chơi 1 lượt "Soi lỗi 1 chạm" để lấp lỗ hổng.`);
     }
     if (progressFocus.attendance) {
       progressRules.push(`Về điểm danh: Báo chính xác số buổi đã đi học / số buổi vắng. Nếu có buổi vắng hoặc tỷ lệ vắng cao, nhắc nhở sinh viên đi học đầy đủ để tránh rủi ro cấm thi. Nếu dữ liệu ghi chưa đối chiếu được trạng thái, chỉ báo số buổi đã diễn ra và nói rõ cần kiểm tra lại, KHÔNG kết luận vắng mặt.`);
