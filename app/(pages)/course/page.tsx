@@ -110,7 +110,7 @@ import { ErrorBoundary } from '@/app/components/ui/ErrorBoundary';
 import { QuickTestGate } from '@/app/components/playable/QuickTestGate';
 import { LearningSpace } from '@/app/components/learning/LearningSpace';
 import { LearningDashboard } from '@/app/components/dashboard/LearningDashboard';
-import { ExternalLibrary } from '@/app/components/course/ExternalLibrary';
+import { ExternalLibrary, clearExternalLibraryCourseCache } from '@/app/components/course/ExternalLibrary';
 // dependency stays out of the course route's initial bundle.
 const SlidePresentation = dynamic(
   () => import('@/app/components/learning/SlidePresentation').then(mod => mod.SlidePresentation),
@@ -1267,6 +1267,13 @@ function CourseDetailContent() {
       setSelectedModel('auto');
     }
   }, [availableModels, selectedModel]);
+
+  // Clear External Library session cache when leaving the course or switching to another course
+  useEffect(() => {
+    return () => {
+      clearExternalLibraryCourseCache();
+    };
+  }, [activeCourse.id, activeCourse.code]);
 
   const activePuterModelId = parsePuterModelSelector(selectedModel);
   const activePuterHealth = activePuterModelId && puterHealth.modelId === activePuterModelId
@@ -4305,6 +4312,7 @@ function CourseDetailContent() {
                     />
                   ) : tool === 'Thư viện bổ sung' ? (
                     <ExternalLibrary
+                      key={String(activeCourse.id ?? activeCourse.code)}
                       courseId={activeCourse.id ?? activeCourse.code}
                       courseName={activeCourse.name}
                       existingSourceNames={sources.map(s => s.name).filter(Boolean)}

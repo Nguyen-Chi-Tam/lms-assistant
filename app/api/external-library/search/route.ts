@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { generateText } from '@/models/registry';
+import { classifyExternalLibraryScope } from '@/lib/ai/external-library-scope';
 
 export type ExternalCategory = 'web' | 'encyclopedia' | 'academic' | 'books';
 
@@ -63,6 +64,7 @@ const BLOCKED_DOMAINS = [
   'pinterest.com',
   'amazon.com',
   'ebay.com',
+  'translate.google.com',
 ];
 
 const TRUSTED_DOCS_DOMAINS = [
@@ -386,7 +388,8 @@ function scoreAndFilterDeterministic(
   originalQuery: string,
   branches: SearchBranches,
   courseName?: string,
-  excludedUrls?: Set<string>
+  excludedUrls?: Set<string>,
+  excludedTitles?: Set<string>
 ): ExternalResource[] {
   const queryHasForeignScript = FOREIGN_SCRIPT_REGEX.test(originalQuery);
   const coreTokens = Array.from(
@@ -400,7 +403,7 @@ function scoreAndFilterDeterministic(
   const phraseLower = originalQuery.toLowerCase().trim();
 
   const seenUrls = new Set<string>(excludedUrls || []);
-  const seenTitles = new Set<string>();
+  const seenTitles = new Set<string>(excludedTitles || []);
   const scored: ExternalResource[] = [];
 
   for (const item of candidates) {
@@ -517,6 +520,26 @@ export async function POST(request: NextRequest) {
         : []
     );
 
+    // 0-token Scope Gatekeeper (defense-in-depth): cut off Layer 0 & Layer 3, gate server AI on Tier 2
+    const scope = classifyExternalLibraryScope({
+      query: rawQuery,
+      courseName,
+      existingSourceNames: existingNames,
+      discoverMode,
+    });
+    if (scope.blocked) {
+      return NextResponse.json({
+        blocked: true,
+        scopeTier: scope.tier,
+        blockReason: scope.reason,
+        resources: [],
+        aiMode: 'blocked_0_token',
+      });
+    }
+
+    const effectiveSkipServerExpand = Boolean(body.skipServerExpand) || !scope.allowServerAi;
+    const effectiveSkipServerRank = Boolean(body.skipServerRank) || !scope.allowServerAi;
+
     const userId = typeof body.userId === 'number' ? body.userId : undefined;
     let aiMode: 'puter' | 'server_explore_light' | 'zero_ai' = body.skipServerExpand ? 'puter' : 'zero_ai';
 
@@ -535,7 +558,7 @@ export async function POST(request: NextRequest) {
           wikiQuery: body.branches?.wikiQuery?.trim() || query,
         };
 
-    if (!body.skipServerExpand) {
+    if (!effectiveSkipServerExpand) {
       try {
         const expandSystem = discoverMode
           ? 'You help a Vietnamese student discover NEW complementary learning resources relevant to their course, strictly OUTSIDE the topics/sources they already have. Return ONLY valid JSON: {"viWebQuery":"...","webQuery":"...","academicQuery":"...","wikiQuery":"..."}. viWebQuery MUST be in natural Vietnamese (3-7 words, e.g. "SvelteKit hướng dẫn cơ bản tiếng Việt") to surface Vietnamese articles; webQuery/academicQuery/wikiQuery are concise English (2-6 words) for official docs, OpenAlex, and Wikipedia.'
@@ -588,18 +611,24 @@ export async function POST(request: NextRequest) {
       ...(openLibraryRes.status === 'fulfilled' ? openLibraryRes.value : []),
     ];
 
-    // 3. Deterministic 0-AI cleaning & scoring
+    // 3. Deterministic 0-AI cleaning & scoring (always exclude sources already in LMS / student collection)
+    const excludedTitleSet = new Set<string>(
+      existingNames
+        .map(name => name.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, ' ').trim())
+        .filter(Boolean)
+    );
     const filtered = scoreAndFilterDeterministic(
       rawCandidates,
       discoverMode ? branches.webQuery : query,
       branches,
       courseName,
-      discoverMode ? excludedUrlSet : undefined
+      excludedUrlSet,
+      excludedTitleSet
     ).slice(0, 18);
 
     // 4. Optional server-side lightweight AI ranking (< 900 tokens, explore_light, no Gemini)
     let finalResources = filtered.slice(0, 9);
-    if (!body.skipServerRank && filtered.length > 3) {
+    if (!effectiveSkipServerRank && filtered.length > 3) {
       try {
         const compactList = filtered.map(item => ({
           id: item.id,
@@ -668,6 +697,7 @@ export async function POST(request: NextRequest) {
       resources: finalResources,
       branches,
       aiMode,
+      scopeTier: scope.tier,
     });
   } catch (err) {
     console.warn('[External Library Search] Unexpected error:', err);

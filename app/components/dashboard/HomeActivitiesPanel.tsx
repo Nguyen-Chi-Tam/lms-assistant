@@ -254,64 +254,106 @@ export function HomeActivitiesPanel({
         )}
       </section>
 
-      {/* Crucial Warning Banner for Missed Attendance & Undone Homework */}
+      {/* Crucial Warning Banner — Conveyor-Belt Ticker for Missed Attendance & Undone Homework */}
       {(missedHomeworkItems.length > 0 ||
         missedAttendanceItems.length > 0 ||
         unverifiedAttendanceItems.length > 0 ||
-        scopeSummary.openNow > 0) && (
-        <section className="activity-warning-banner" role="alert">
-          <div className="activity-warning-icon">
-            <AlertTriangle size={18} />
+        scopeSummary.openNow > 0) && (() => {
+        const tickerItems: Array<{ key: string; content: React.ReactNode }> = [];
+        if (missedHomeworkItems.length > 0) {
+          tickerItems.push({
+            key: 'missed-hw',
+            content: (
+              <>
+                Có <b>{missedHomeworkItems.length} bài tập về nhà chưa nộp / quá hạn</b>:{' '}
+                {missedHomeworkItems.slice(0, 4).map(h => `${h.courseCode}: ${h.name}`).join(', ')}
+                {missedHomeworkItems.length > 4 ? '…' : ''}
+              </>
+            ),
+          });
+        }
+        if (missedAttendanceItems.length > 0) {
+          tickerItems.push({
+            key: 'missed-att',
+            content: (
+              <>
+                Ghi nhận <b>{missedAttendanceItems.length} buổi điểm danh đã qua</b>
+                {criticalCourses.some(c => c.missedAttendance >= 2)
+                  ? ` (Cảnh báo: ${criticalCourses
+                      .filter(c => c.missedAttendance >= 2)
+                      .map(c => `${c.courseName} vắng/bỏ lỡ ${c.missedAttendance} buổi`)
+                      .join('; ')})`
+                  : ''}
+              </>
+            ),
+          });
+        }
+        if (unverifiedAttendanceItems.length > 0) {
+          tickerItems.push({
+            key: 'unverified-att',
+            content: (
+              <>
+                Chưa đối chiếu được trạng thái của <b>{unverifiedAttendanceItems.length} buổi điểm danh</b> — hệ thống không kết luận bạn vắng mặt
+              </>
+            ),
+          });
+        }
+        if (scopeSummary.openNow > 0) {
+          tickerItems.push({
+            key: 'open-now',
+            content: (
+              <>
+                Hiện có <b>{scopeSummary.openNow} hoạt động đang mở</b> có thể làm / điểm danh ngay!
+              </>
+            ),
+          });
+        }
+
+        const badgeLabel =
+          missedAttendanceItems.length > 0 || missedHomeworkItems.length > 0
+            ? 'Cần xử lý'
+            : scopeSummary.openNow > 0
+              ? 'Đang mở ngay'
+              : 'Cần đối chiếu';
+
+        const renderTrackGroup = (prefix: string) => (
+          <div className="activity-warning-marquee-group" aria-hidden={prefix === 'dup'}>
+            {tickerItems.map(item => (
+              <span className="activity-warning-marquee-item" key={`${prefix}-${item.key}`}>
+                <span className="activity-warning-marquee-sep" aria-hidden="true">◆</span>
+                {item.content}
+              </span>
+            ))}
           </div>
-          <div className="activity-warning-body">
-            <strong>
-              {missedAttendanceItems.length > 0 || missedHomeworkItems.length > 0
-                ? 'Cần xử lý'
-                : scopeSummary.openNow > 0
-                  ? 'Đang mở ngay'
-                  : 'Cần đối chiếu'}
-            </strong>
-            <div className="activity-warning-details">
-              {missedHomeworkItems.length > 0 && (
-                <span>
-                  • Có <b>{missedHomeworkItems.length} bài tập về nhà chưa nộp / quá hạn</b>:{' '}
-                  {missedHomeworkItems.slice(0, 3).map(h => `${h.courseCode}: ${h.name}`).join(', ')}
-                  {missedHomeworkItems.length > 3 ? '…' : ''}
-                </span>
-              )}
-              {missedAttendanceItems.length > 0 && (
-                <span>
-                  • Ghi nhận <b>{missedAttendanceItems.length} buổi điểm danh đã qua</b>
-                  {criticalCourses.some(c => c.missedAttendance >= 2)
-                    ? ` (Cảnh báo: ${criticalCourses
-                        .filter(c => c.missedAttendance >= 2)
-                        .map(c => `${c.courseName} vắng/bỏ lỡ ${c.missedAttendance} buổi`)
-                        .join('; ')})`
-                    : ''}
-                </span>
-              )}
-              {unverifiedAttendanceItems.length > 0 && (
-                <span>
-                  • Chưa đối chiếu được trạng thái của <b>{unverifiedAttendanceItems.length} buổi điểm danh</b>;
-                  hệ thống không kết luận bạn vắng mặt.
-                </span>
-              )}
-              {scopeSummary.openNow > 0 && (
-                <span>• Hiện có <b>{scopeSummary.openNow} hoạt động đang mở</b> có thể làm / điểm danh ngay!</span>
-              )}
+        );
+
+        return (
+          <section className="activity-warning-banner" role="alert">
+            <div className="activity-warning-badge">
+              <span className="activity-warning-pulse" aria-hidden="true" />
+              <AlertTriangle size={14} />
+              <strong>{badgeLabel}</strong>
             </div>
-          </div>
-          {(missedHomeworkItems.length > 0 || missedAttendanceItems.length > 0) && (
-            <button
-              type="button"
-              className="activity-warning-btn"
-              onClick={() => setStatusFilter(statusFilter === 'missed' ? 'all' : 'missed')}
-            >
-              {statusFilter === 'missed' ? 'Xem tất cả' : 'Lọc mục bỏ lỡ'}
-            </button>
-          )}
-        </section>
-      )}
+
+            <div className="activity-warning-marquee" title="Di chuột để tạm dừng băng chuyền">
+              <div className="activity-warning-marquee-track">
+                {renderTrackGroup('main')}
+                {renderTrackGroup('dup')}
+              </div>
+            </div>
+
+            {(missedHomeworkItems.length > 0 || missedAttendanceItems.length > 0) && (
+              <button
+                type="button"
+                className="activity-warning-btn"
+                onClick={() => setStatusFilter(statusFilter === 'missed' ? 'all' : 'missed')}
+              >
+                {statusFilter === 'missed' ? 'Xem tất cả' : 'Lọc mục bỏ lỡ'}
+              </button>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Summary KPI Strip */}
       <section className="activity-kpi-strip">

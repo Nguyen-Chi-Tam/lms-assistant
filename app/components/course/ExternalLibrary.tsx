@@ -1,8 +1,9 @@
 'use client';
 
 import { FormEvent, useMemo, useState } from 'react';
-import { BookOpen, Check, ExternalLink, FileText, Globe2, LoaderCircle, Plus, Search } from 'lucide-react';
+import { BookOpen, Check, ExternalLink, FileText, Globe2, LoaderCircle, Plus, Search, ShieldAlert } from 'lucide-react';
 import { askPuterJSON, isPuterSignedIn } from '@/app/lib/puter-client';
+import { classifyExternalLibraryScope, type ExternalScopeTier } from '@/lib/ai/external-library-scope';
 
 type ResourceCategory = 'web' | 'encyclopedia' | 'academic' | 'books';
 type Resource = {
@@ -26,7 +27,10 @@ type SearchBranches = {
 type SearchApiResponse = {
   resources?: Resource[];
   branches?: SearchBranches;
-  aiMode?: 'puter' | 'server_explore_light' | 'zero_ai';
+  aiMode?: 'puter' | 'server_explore_light' | 'zero_ai' | 'blocked_0_token';
+  blocked?: boolean;
+  scopeTier?: ExternalScopeTier;
+  blockReason?: string;
 };
 
 export interface ExternalLibraryProps {
@@ -37,14 +41,42 @@ export interface ExternalLibraryProps {
   onAddToSources?: (item: { title: string; url: string; snippet?: string }) => Promise<boolean>;
 }
 
-const CACHE_MS = 7 * 24 * 60 * 60 * 1000;
+type CourseSessionCache = {
+  courseKey: string;
+  lastState: {
+    query: string;
+    searchedQuery: string;
+    isDiscoverResult: boolean;
+    resources: Resource[];
+    blockedInfo: { tier: ExternalScopeTier; reason: string } | null;
+  } | null;
+  byQuery: Map<string, Resource[]>;
+};
 
-function cacheKey(courseId: number | string, query: string) {
-  return `external-library-v4-${courseId}-${query.toLowerCase()}`;
+let activeCourseSessionCache: CourseSessionCache | null = null;
+
+export function clearExternalLibraryCourseCache() {
+  activeCourseSessionCache = null;
+}
+
+function getCourseSessionCache(courseId: number | string): CourseSessionCache {
+  const courseKey = String(courseId);
+  if (!activeCourseSessionCache || activeCourseSessionCache.courseKey !== courseKey) {
+    activeCourseSessionCache = {
+      courseKey,
+      lastState: null,
+      byQuery: new Map(),
+    };
+  }
+  return activeCourseSessionCache;
 }
 
 function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function normalizeTitle(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, ' ').trim();
 }
 
 function getStoredUserId(): number | undefined {
@@ -67,13 +99,17 @@ export function ExternalLibrary({
   existingSourceUrls = [],
   onAddToSources,
 }: ExternalLibraryProps) {
-  const [query, setQuery] = useState('');
-  const [searchedQuery, setSearchedQuery] = useState('');
-  const [isDiscoverResult, setIsDiscoverResult] = useState(false);
-  const [resources, setResources] = useState<Resource[]>([]);
+  const initialSession = getCourseSessionCache(courseId).lastState;
+  const [query, setQuery] = useState(initialSession?.query ?? '');
+  const [searchedQuery, setSearchedQuery] = useState(initialSession?.searchedQuery ?? '');
+  const [isDiscoverResult, setIsDiscoverResult] = useState(initialSession?.isDiscoverResult ?? false);
+  const [resources, setResources] = useState<Resource[]>(initialSession?.resources ?? []);
   const [loading, setLoading] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
   const [addedUrls, setAddedUrls] = useState<Set<string>>(() => new Set());
+  const [blockedInfo, setBlockedInfo] = useState<{ tier: ExternalScopeTier; reason: string } | null>(
+    initialSession?.blockedInfo ?? null
+  );
 
   const savedUrlSet = useMemo(() => {
     const set = new Set<string>();
@@ -85,6 +121,23 @@ export function ExternalLibrary({
     }
     return set;
   }, [existingSourceUrls, addedUrls]);
+
+  const savedTitleSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const name of existingSourceNames) {
+      const norm = normalizeTitle(name);
+      if (norm) set.add(norm);
+    }
+    return set;
+  }, [existingSourceNames]);
+
+  const filterOutSaved = (items: Resource[], urls = savedUrlSet, titles = savedTitleSet) =>
+    items.filter(item => !urls.has(normalizeUrl(item.url)) && !titles.has(normalizeTitle(item.title)));
+
+  const saveSessionSnapshot = (snapshot: NonNullable<CourseSessionCache['lastState']>) => {
+    const cache = getCourseSessionCache(courseId);
+    cache.lastState = snapshot;
+  };
 
   async function expandWithPuter(value: string, discoverMode: boolean): Promise<SearchBranches | null> {
     try {
@@ -152,30 +205,63 @@ export function ExternalLibrary({
 
     setSearchedQuery(effectiveLabel);
     setIsDiscoverResult(discoverMode);
+    setBlockedInfo(null);
+
+    // 0-token Scope Gatekeeper on client: immediately cut off Layer 0 & Layer 3 before any AI or network call
+    const scope = classifyExternalLibraryScope({
+      query: value,
+      courseName,
+      existingSourceNames,
+      discoverMode,
+    });
+    if (scope.blocked) {
+      const nextBlocked = { tier: scope.tier, reason: scope.reason };
+      setResources([]);
+      setBlockedInfo(nextBlocked);
+      saveSessionSnapshot({
+        query: value,
+        searchedQuery: effectiveLabel,
+        isDiscoverResult: discoverMode,
+        resources: [],
+        blockedInfo: nextBlocked,
+      });
+      return;
+    }
+
     setLoading(true);
 
-    const key = discoverMode
-      ? cacheKey(courseId, `__discover__:${existingSourceNames.length}:${savedUrlSet.size}`)
-      : cacheKey(courseId, value);
+    const sessionCache = getCourseSessionCache(courseId);
+    const queryKey = discoverMode
+      ? `__discover__:${existingSourceNames.length}:${savedUrlSet.size}`
+      : value.toLowerCase();
+
     try {
-      const cached = localStorage.getItem(key);
-      if (cached) {
-        const parsed = JSON.parse(cached) as { timestamp: number; resources: Resource[] };
-        if (Date.now() - parsed.timestamp < CACHE_MS && Array.isArray(parsed.resources) && parsed.resources.length > 0) {
-          setResources(parsed.resources);
+      const cached = sessionCache.byQuery.get(queryKey);
+      if (cached && cached.length > 0) {
+        const freshCached = filterOutSaved(cached);
+        if (freshCached.length > 0) {
+          setResources(freshCached);
+          saveSessionSnapshot({
+            query: value,
+            searchedQuery: effectiveLabel,
+            isDiscoverResult: discoverMode,
+            resources: freshCached,
+            blockedInfo: null,
+          });
           return;
         }
       }
 
       const userId = getStoredUserId();
-      const canUsePuter = isPuterSignedIn();
+      const canUsePuter = scope.allowClientAi && isPuterSignedIn();
 
-      // Frontline: Puter.js on browser (0 server tokens) -> fallback to server 'explore_light' (no Gemini) -> 0-AI
+      // Frontline: Puter.js on browser (0 server tokens) -> fallback to server 'explore_light' (Tier 1 only, no Gemini) -> 0-AI
       let clientBranches: SearchBranches | null = null;
       if (canUsePuter) {
         clientBranches = await expandWithPuter(value, discoverMode);
       }
 
+      const skipServerAi = Boolean(clientBranches) || !scope.allowServerAi;
       const apiRes = await fetch('/api/external-library/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -187,25 +273,49 @@ export function ExternalLibrary({
           existingSourceNames,
           existingSourceUrls: Array.from(savedUrlSet),
           branches: clientBranches ?? undefined,
-          skipServerExpand: Boolean(clientBranches),
-          skipServerRank: Boolean(clientBranches),
+          skipServerExpand: skipServerAi,
+          skipServerRank: skipServerAi,
         }),
       });
 
       const data = (await apiRes.json()) as SearchApiResponse;
-      let next = Array.isArray(data.resources) ? data.resources : [];
+      if (data.blocked) {
+        const nextBlocked = {
+          tier: data.scopeTier || ('layer3_offtopic' as const),
+          reason: data.blockReason || 'Truy vấn nằm ngoài phạm vi hỗ trợ của Thư viện bổ sung.',
+        };
+        setResources([]);
+        setBlockedInfo(nextBlocked);
+        saveSessionSnapshot({
+          query: value,
+          searchedQuery: effectiveLabel,
+          isDiscoverResult: discoverMode,
+          resources: [],
+          blockedInfo: nextBlocked,
+        });
+        return;
+      }
+
+      let next = filterOutSaved(Array.isArray(data.resources) ? data.resources : []);
 
       if (clientBranches && next.length > 0) {
         const puterRanked = await rankWithPuter(value, next, discoverMode);
-        next = puterRanked ?? next.slice(0, 9);
+        next = filterOutSaved(puterRanked ?? next).slice(0, 9);
       } else {
         next = next.slice(0, 9);
       }
 
       setResources(next);
       if (next.length > 0) {
-        localStorage.setItem(key, JSON.stringify({ timestamp: Date.now(), resources: next }));
+        sessionCache.byQuery.set(queryKey, next);
       }
+      saveSessionSnapshot({
+        query: value,
+        searchedQuery: effectiveLabel,
+        isDiscoverResult: discoverMode,
+        resources: next,
+        blockedInfo: null,
+      });
     } catch {
       setResources([]);
     } finally {
@@ -226,16 +336,33 @@ export function ExternalLibrary({
         snippet: item.snippet,
       });
       if (ok) {
-        setAddedUrls(prev => {
-          const next = new Set(prev);
-          next.add(norm);
-          return next;
+        const nextUrls = new Set(addedUrls);
+        nextUrls.add(norm);
+        setAddedUrls(nextUrls);
+        // Remove the newly added item from current results & session cache so it isn't shown again
+        const remaining = resources.filter(r => normalizeUrl(r.url) !== norm);
+        setResources(remaining);
+        const cache = getCourseSessionCache(courseId);
+        for (const [k, list] of cache.byQuery.entries()) {
+          cache.byQuery.set(k, list.filter(r => normalizeUrl(r.url) !== norm));
+        }
+        saveSessionSnapshot({
+          query,
+          searchedQuery,
+          isDiscoverResult,
+          resources: remaining,
+          blockedInfo,
         });
       }
     } finally {
       setAddingId(current => (current === item.id ? null : current));
     }
   }
+
+  const visibleResources = useMemo(
+    () => resources.filter(item => !savedUrlSet.has(normalizeUrl(item.url)) && !savedTitleSet.has(normalizeTitle(item.title))),
+    [resources, savedUrlSet, savedTitleSet]
+  );
 
   const icons = { web: Globe2, encyclopedia: BookOpen, academic: FileText, books: BookOpen };
 
@@ -295,11 +422,23 @@ export function ExternalLibrary({
             )}
           </div>
 
-          {!loading && resources.length === 0 ? (
-            <div className="external-library-empty">Không tìm thấy tài liệu phù hợp. Hãy thử từ khóa cụ thể hơn.</div>
+          {blockedInfo ? (
+            <div className="external-library-blocked" role="status">
+              <div className="external-library-blocked-head">
+                <ShieldAlert size={18} />
+                <strong>
+                  {blockedInfo.tier === 'layer0_personal'
+                    ? 'Scope Gatekeeper · Không áp dụng cho tiến độ cá nhân (Tầng 0)'
+                    : 'Scope Gatekeeper · Ngoài phạm vi học thuật (Tầng 3)'}
+                </strong>
+              </div>
+              <p>{blockedInfo.reason}</p>
+            </div>
+          ) : !loading && visibleResources.length === 0 ? (
+            <div className="external-library-empty">Không tìm thấy tài liệu mới phù hợp ngoài những nguồn bạn đã có.</div>
           ) : (
             <div className="external-library-grid">
-              {resources.map(item => {
+              {visibleResources.map(item => {
                 const Icon = icons[item.category];
                 const isAdded = savedUrlSet.has(normalizeUrl(item.url));
                 const isAdding = addingId === item.id;
