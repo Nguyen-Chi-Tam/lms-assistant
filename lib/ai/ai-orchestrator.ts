@@ -1,6 +1,6 @@
 import { getLatestUserApiKey, type ByokProvider, type LatestByokKey } from '@/lib/security/key-manager';
 
-export type TaskWeight = 'checkin' | 'light' | 'heavy' | 'playable';
+export type TaskWeight = 'checkin' | 'explore_light' | 'light' | 'heavy' | 'playable';
 export type RagRoutingMode = 'strict' | 'hybrid' | 'creative';
 export type SystemPoolProvider = 'groq' | 'gemini' | 'cloudflare' | 'openrouter' | 'orcarouter';
 
@@ -16,9 +16,10 @@ export interface ExecutionTarget {
  * Maps legacy registry taskCategory values to unified orchestrator task weights.
  */
 export function mapTaskCategoryToWeight(
-  taskCategory?: 'basic' | 'complex' | 'quick' | 'playable'
+  taskCategory?: 'basic' | 'complex' | 'quick' | 'playable' | 'explore_light'
 ): TaskWeight {
   if (taskCategory === 'quick') return 'checkin';
+  if (taskCategory === 'explore_light') return 'explore_light';
   if (taskCategory === 'playable') return 'playable';
   if (taskCategory === 'complex') return 'heavy';
   return 'light';
@@ -35,6 +36,10 @@ export function getPrunedSystemChain(
 ): SystemPoolProvider[] {
   if (taskWeight === 'checkin') {
     return ['groq', 'cloudflare'];
+  }
+  if (taskWeight === 'explore_light') {
+    // Exploration Hub (lightweight search/filter/translate): strictly excludes Gemini Pool to avoid 503 preview spikes.
+    return ['groq', 'cloudflare', 'orcarouter', 'openrouter'];
   }
   if (taskWeight === 'light') {
     return ragMode === 'strict'

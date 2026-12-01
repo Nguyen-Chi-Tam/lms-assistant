@@ -110,6 +110,7 @@ import { ErrorBoundary } from '@/app/components/ui/ErrorBoundary';
 import { QuickTestGate } from '@/app/components/playable/QuickTestGate';
 import { LearningSpace } from '@/app/components/learning/LearningSpace';
 import { LearningDashboard } from '@/app/components/dashboard/LearningDashboard';
+import { ExternalLibrary } from '@/app/components/course/ExternalLibrary';
 // dependency stays out of the course route's initial bundle.
 const SlidePresentation = dynamic(
   () => import('@/app/components/learning/SlidePresentation').then(mod => mod.SlidePresentation),
@@ -3429,6 +3430,16 @@ function CourseDetailContent() {
                     <span>Luyện tập</span>
                   </button>
 
+                  <button
+                    className={tool === 'Thư viện bổ sung' ? 'selected' : ''}
+                    onClick={() => void openTool('Thư viện bổ sung')}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    title="Thư viện bổ sung"
+                  >
+                    <Globe size={14} />
+                    <span>Thư viện bổ sung</span>
+                  </button>
+
                   {(() => {
                     const artifactTabs = [
                       { id: 'Tóm tắt', label: 'Tóm tắt', desc: 'Tóm tắt bài giảng', icon: <FileText size={14} /> },
@@ -4291,6 +4302,56 @@ function CourseDetailContent() {
                       startWithQuiz={learningSpaceStartQuiz}
                       initialQuizMode={learningSpaceStartQuiz ? quizInitialMode : 'comprehensive'}
                       initialQuizWeakTopics={learningSpaceStartQuiz ? quizInitialTopics : []}
+                    />
+                  ) : tool === 'Thư viện bổ sung' ? (
+                    <ExternalLibrary
+                      courseId={activeCourse.id ?? activeCourse.code}
+                      courseName={activeCourse.name}
+                      existingSourceNames={sources.map(s => s.name).filter(Boolean)}
+                      existingSourceUrls={sources.map(s => s.url).filter((u): u is string => Boolean(u))}
+                      onAddToSources={async item => {
+                        const cleanUrl = item.url.trim();
+                        if (!cleanUrl) return false;
+                        const normUrl = cleanUrl.replace(/\/+$/, '').toLowerCase();
+                        if (sources.some(s => s.url && s.url.trim().replace(/\/+$/, '').toLowerCase() === normUrl)) {
+                          notify(`Tài liệu "${item.title}" đã có trong Sinh viên tải lên.`);
+                          return true;
+                        }
+                        const title = item.title.trim() || cleanUrl;
+                        const newItem: CourseSourceItem = {
+                          id: `url-${Date.now()}`,
+                          name: title,
+                          type: 'LINK',
+                          sizeOrPages: 'Cá nhân',
+                          url: cleanUrl,
+                          courseCode: activeCourse.code,
+                          courseId: activeCourse.id,
+                          isStudentUpload: true,
+                        };
+                        try {
+                          const res = await fetch('/api/documents/process', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              title,
+                              fileUrl: cleanUrl,
+                              content: item.snippet ? `[Liên kết web: ${cleanUrl}]\n${item.snippet}` : `[Liên kết web: ${cleanUrl}]`,
+                              courseId: activeCourse.code,
+                              moodleCourseId: activeCourse.id || 1,
+                              userId: user?.id || 4,
+                              userName: user?.fullname || 'Sinh viên',
+                            }),
+                          });
+                          const data = (await res.json()) as { material?: { id?: string | number } };
+                          if (data.material?.id) newItem.id = `mat-${data.material.id}`;
+                        } catch (err) {
+                          console.warn('External resource indexing note:', err);
+                        }
+                        setSources(v => [newItem, ...v]);
+                        setChecked(v => [true, ...v]);
+                        notify(`Đã thêm vào Sinh viên tải lên: "${title}"`);
+                        return true;
+                      }}
                     />
                   ) : (
                     <div className={`artifact-browser ${!artifactLoading && showArtifactList ? 'with-list' : 'focus-mode'}`}>

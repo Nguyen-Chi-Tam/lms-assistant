@@ -119,7 +119,7 @@ export interface GenerateTextOptions {
    * - 'complex': Cấp 3 — tác vụ > 4.000 tokens (URL dài, mindmap, RAG toàn khóa học).
    * - 'playable': Cấp 4 — minigames, ưu tiên JSON lồng nhau chuẩn xác.
    */
-  taskCategory?: 'basic' | 'complex' | 'quick' | 'playable';
+  taskCategory?: 'basic' | 'complex' | 'quick' | 'playable' | 'explore_light';
   /** Giới hạn provider trong auto-cascade (vd. Slide cấm Cloudflare/Airforce/Cohere). */
   allowedProviders?: AIProvider[];
   /** Ép Groq dùng model cụ thể (vd. llama-3.3-70b-versatile cho Slide/Mindmap). */
@@ -783,11 +783,14 @@ export function getCascadeLineup(
     cohere: [COHERE_MODEL],
     gemini: [GEMINI_MODEL],
     // Cấp 3-4 / Heavy / Playable / Slide / Mindmap: dùng Llama 3.3 70B trên Groq.
+    // Exploration Hub ('explore_light'): dùng Llama 3.1 8B Instant siêu nhanh (< 0.5s).
     groq: groqModel
       ? [groqModel]
-      : taskCategory === 'playable' || taskCategory === 'complex'
-        ? ['llama-3.3-70b-versatile']
-        : [GROQ_MODEL],
+      : taskCategory === 'explore_light'
+        ? ['llama-3.1-8b-instant']
+        : taskCategory === 'playable' || taskCategory === 'complex'
+          ? ['llama-3.3-70b-versatile']
+          : [GROQ_MODEL],
     anthropic: ANTHROPIC_MODELS.slice(0, 1).map(model => model.id),
     datacurso: [GROQ_MODEL],
     cache: [],
@@ -800,7 +803,11 @@ export function getCascadeLineup(
   };
 
   // Tuyến đầu: 1 Key BYOK mới nhất (chỉ lấy tối đa 1 provider BYOK có key, không xoay vòng nhiều provider cũ).
-  const byokProviders: AIProvider[] = ['gemini', 'groq', 'openrouter'];
+  // Với 'explore_light', loại bỏ Gemini kể cả BYOK để tránh lỗi 503 preview lúc cao điểm.
+  const byokProviders: AIProvider[] =
+    taskCategory === 'explore_light'
+      ? ['groq', 'openrouter']
+      : ['gemini', 'groq', 'openrouter'];
   const activeByokProvider = byokProviders.find(provider => {
     if (provider === 'gemini') return Boolean(userApiKeys?.gemini?.length);
     if (provider === 'groq') return Boolean(userApiKeys?.groq?.length);
@@ -1411,6 +1418,27 @@ async function callProviderStream(
 // Provider-specific call implementations
 // ---------------------------------------------------------------------------
 
+function extractGeminiErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const outer = JSON.parse(raw) as { error?: { code?: number; status?: string; message?: string } };
+    if (outer?.error?.message) {
+      try {
+        const inner = JSON.parse(outer.error.message) as { error?: { code?: number; status?: string; message?: string } };
+        if (inner?.error?.message) {
+          return `${inner.error.code || outer.error.code || ''} ${inner.error.status || outer.error.status || ''}: ${inner.error.message}`.trim();
+        }
+      } catch {
+        // inner message is plain text
+      }
+      return `${outer.error.code || ''} ${outer.error.status || ''}: ${outer.error.message}`.trim();
+    }
+  } catch {
+    // raw message is not JSON
+  }
+  return raw;
+}
+
 async function callGemini(modelId: string, opts: GenerateTextOptions): Promise<GenerateTextResult | null> {
   try {
     const formattedContents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
@@ -1456,9 +1484,11 @@ async function callGemini(modelId: string, opts: GenerateTextOptions): Promise<G
       config.stopSequences = stopSequences;
     }
 
+    const timeoutMs = opts.strictModel ? 20000 : 10000;
     const timeoutSignal = opts.signal
-      ? AbortSignal.any([opts.signal, AbortSignal.timeout(8000)])
-      : AbortSignal.timeout(8000);
+      ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+    config.abortSignal = timeoutSignal;
 
     return await executeWithGeminiPool(async (client) => {
       // 1 provider = 1 call (no 1200ms 503 sleep retry)
@@ -1466,7 +1496,6 @@ async function callGemini(modelId: string, opts: GenerateTextOptions): Promise<G
         model: modelId,
         contents: formattedContents,
         config,
-        ...(timeoutSignal ? { signal: timeoutSignal } : {}),
       });
 
       const text = (response.text || '').trim();
@@ -1484,11 +1513,13 @@ async function callGemini(modelId: string, opts: GenerateTextOptions): Promise<G
       return { text, groundingMetadata, finishReason };
     }, { signal: timeoutSignal, userKeys: opts.userApiKeys?.gemini, allowSystemFallback: opts.keyMode !== 'byok', onKeySource: opts.onKeySource });
   } catch (err) {
+    const errMsg = extractGeminiErrorMessage(err);
+    setLastProviderError('gemini', errMsg);
     if (opts.signal?.aborted) throw err;
     if (isQuotaExhaustedError(err)) {
-      blockProviderUntilTomorrow('gemini', String(err));
+      blockProviderUntilTomorrow('gemini', errMsg);
     }
-    console.warn(`callGemini (${modelId}) failed:`, err);
+    console.warn(`callGemini (${modelId}) failed: ${errMsg}`);
     return null;
   }
 }
@@ -1754,16 +1785,17 @@ async function callGeminiStream(modelId: string, opts: GenerateTextStreamOptions
       config.stopSequences = stopSequences;
     }
 
+    const timeoutMs = opts.strictModel ? 25000 : 12000;
     const timeoutSignal = opts.signal
-      ? AbortSignal.any([opts.signal, AbortSignal.timeout(10000)])
-      : AbortSignal.timeout(10000);
+      ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+    config.abortSignal = timeoutSignal;
 
     return await executeWithGeminiPool(async (client) => {
       const responseStream = await client.models.generateContentStream({
         model: modelId,
         contents: formattedContents,
         config,
-        ...(timeoutSignal ? { signal: timeoutSignal } : {}),
       });
 
       let fullText = '';
@@ -1796,11 +1828,13 @@ async function callGeminiStream(modelId: string, opts: GenerateTextStreamOptions
       return { text: trimmed, groundingMetadata, finishReason };
     }, { signal: timeoutSignal, userKeys: opts.userApiKeys?.gemini, allowSystemFallback: opts.keyMode !== 'byok', onKeySource: opts.onKeySource });
   } catch (err) {
+    const errMsg = extractGeminiErrorMessage(err);
+    setLastProviderError('gemini', errMsg);
     if (opts.signal?.aborted) throw err;
     if (isQuotaExhaustedError(err)) {
-      blockProviderUntilTomorrow('gemini', String(err));
+      blockProviderUntilTomorrow('gemini', errMsg);
     }
-    console.warn(`callGeminiStream (${modelId}) failed:`, err);
+    console.warn(`callGeminiStream (${modelId}) failed: ${errMsg}`);
     return null;
   }
 }

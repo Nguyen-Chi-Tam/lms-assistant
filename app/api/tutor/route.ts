@@ -447,13 +447,13 @@ export async function POST(request: Request) {
       moodleCourseId
         ? getLearningArtifacts({ userId: Number(userId) || 4, moodleCourseId, limit: 10 })
         : Promise.resolve([]),
-      moodleCourseId && studentSources.length > 0
+      !isStudentProgress && ragMode !== 'creative' && moodleCourseId && studentSources.length > 0
         ? getPersonalMaterials({ moodleCourseId, limit: 10 })
         : Promise.resolve([]),
-      moodleCourseId && lmsSources.length > 0
+      !isStudentProgress && ragMode !== 'creative' && moodleCourseId && lmsSources.length > 0
         ? getExistingCourseFileIds(moodleCourseId)
         : Promise.resolve(new Set<number>()),
-      moodleCourseId && lmsSources.length > 0
+      !isStudentProgress && ragMode !== 'creative' && moodleCourseId && lmsSources.length > 0
         ? getStoredCourseEmbeddings(moodleCourseId, {
             docTitles: isSubset ? lmsSources.map(s => s.name) : undefined,
           })
@@ -564,145 +564,105 @@ export async function POST(request: Request) {
       console.warn('Could not query learning artifacts in tutor:', artifactsResult.reason);
     }
 
-    // Only parse personal materials that match the user's selected transient sources (in parallel + RAM cached)
-    if (matsResult.status === 'fulfilled' && studentSources.length > 0) {
-      const mats = matsResult.value;
-      if (mats && mats.length > 0) {
-        const selectedTransientNames = new Set(studentSources.map(s => s.name.toLowerCase()));
-        const matchedMats = mats.filter(
-          mat =>
-            mat.storage_url &&
-            mat.title &&
-            selectedTransientNames.has(String(mat.title).toLowerCase()) &&
-            !docMap.has(String(mat.title).toLowerCase())
-        );
-        if (matchedMats.length > 0) {
+    const skipRagAndRerank = isStudentProgress || ragMode === 'creative';
+
+    // Only parse personal materials / LMS docs / student URLs when RAG is active (skipped in Layer 0 & Creative mode)
+    const storedLmsChunks: DocumentChunk[] =
+      !skipRagAndRerank && storedRetrievedChunksResult.status === 'fulfilled'
+        ? storedRetrievedChunksResult.value
+        : [];
+    const existingLmsFileIds: Set<number> =
+      !skipRagAndRerank && existingLmsFileIdsResult.status === 'fulfilled'
+        ? existingLmsFileIdsResult.value
+        : new Set<number>();
+
+    let indexedStudentChunks: DocumentChunk[] = [];
+    if (!skipRagAndRerank) {
+      if (matsResult.status === 'fulfilled' && studentSources.length > 0) {
+        const mats = matsResult.value;
+        if (mats && mats.length > 0) {
+          const selectedTransientNames = new Set(studentSources.map(s => s.name.toLowerCase()));
+          const matchedMats = mats.filter(
+            mat =>
+              mat.storage_url &&
+              mat.title &&
+              selectedTransientNames.has(String(mat.title).toLowerCase()) &&
+              !docMap.has(String(mat.title).toLowerCase())
+          );
+          if (matchedMats.length > 0) {
+            await Promise.allSettled(
+              matchedMats.map(async mat => {
+                try {
+                  const text = await parseDocumentCached(String(mat.storage_url), String(mat.title), userGeminiKeys);
+                  if (text && text.length > 50) docMap.set(String(mat.title).toLowerCase(), text);
+                } catch {
+                  // ignore unavailable material
+                }
+              })
+            );
+          }
+        }
+      }
+
+      if (moodleCourseId && lmsSources.length > 0) {
+        const lmsToIngest = lmsSources.filter(src => {
+          const fid = Number(src.fileId || src.moduleId);
+          return fid && !existingLmsFileIds.has(fid);
+        });
+
+        if (lmsToIngest.length > 0) {
           await Promise.allSettled(
-            matchedMats.map(async mat => {
+            lmsToIngest.map(async src => {
+              if (!src.url) return;
               try {
-                const text = await parseDocumentCached(String(mat.storage_url), String(mat.title), userGeminiKeys);
-                if (text && text.length > 50) docMap.set(String(mat.title).toLowerCase(), text);
-              } catch {
-                // ignore unavailable material
+                const extractedText = await parseDocumentCached(src.url, src.name, userGeminiKeys);
+                if (extractedText && extractedText.trim().length > 20) {
+                  const fid = Number(src.fileId || src.moduleId) || 1;
+                  await vectorizeAndStoreLmsSource({
+                    moodleCourseId,
+                    moodleFileId: fid,
+                    documentTitle: src.name,
+                    text: extractedText,
+                    metadata: {
+                      sectionId: src.sectionId,
+                      sectionName: src.sectionName,
+                      chapter: src.chapter || extractChapterNumber(src.name) || undefined,
+                      courseId: moodleCourseId,
+                      courseCode,
+                    },
+                  });
+                  docMap.set(src.name.toLowerCase(), extractedText);
+                }
+              } catch (parseErr) {
+                console.warn(`Could not vectorize LMS document ${src.name}:`, parseErr);
               }
             })
           );
         }
       }
-    }
 
-    // A. For LMS sources in Pinecone (already fetched in parallel above):
-    const storedLmsChunks: DocumentChunk[] =
-      storedRetrievedChunksResult.status === 'fulfilled' ? storedRetrievedChunksResult.value : [];
-    const existingLmsFileIds: Set<number> =
-      existingLmsFileIdsResult.status === 'fulfilled' ? existingLmsFileIdsResult.value : new Set<number>();
-
-    if (moodleCourseId && lmsSources.length > 0) {
-      const lmsToIngest = lmsSources.filter(src => {
-        const fid = Number(src.fileId || src.moduleId);
-        return fid && !existingLmsFileIds.has(fid);
-      });
-
-      if (lmsToIngest.length > 0) {
+      // B. For Student personal uploads / transient sources: RAM-cached parse (0ms on repeat turns)
+      const studentUrlsToFetch = studentSources.filter(
+        src => src.url && !docMap.has(src.name.toLowerCase())
+      );
+      if (studentUrlsToFetch.length > 0) {
         await Promise.allSettled(
-          lmsToIngest.map(async src => {
-            if (!src.url) return;
+          studentUrlsToFetch.map(async src => {
             try {
-              const extractedText = await parseDocumentCached(src.url, src.name, userGeminiKeys);
-              if (extractedText && extractedText.trim().length > 20) {
-                const fid = Number(src.fileId || src.moduleId) || 1;
-                await vectorizeAndStoreLmsSource({
-                  moodleCourseId,
-                  moodleFileId: fid,
-                  documentTitle: src.name,
-                  text: extractedText,
-                  metadata: {
-                    sectionId: src.sectionId,
-                    sectionName: src.sectionName,
-                    chapter: src.chapter || extractChapterNumber(src.name) || undefined,
-                    courseId: moodleCourseId,
-                    courseCode,
-                  },
-                });
+              const extractedText = await parseDocumentCached(src.url!, src.name, userGeminiKeys);
+              if (extractedText && extractedText.trim()) {
                 docMap.set(src.name.toLowerCase(), extractedText);
               }
             } catch (parseErr) {
-              console.warn(`Could not vectorize LMS document ${src.name}:`, parseErr);
+              console.warn(`Could not parse student document ${src.name}:`, parseErr);
             }
           })
         );
       }
-    }
 
-    // B. For Student personal uploads / transient sources: RAM-cached parse (0ms on repeat turns)
-    const studentUrlsToFetch = studentSources.filter(
-      src => src.url && !docMap.has(src.name.toLowerCase())
-    );
-    if (studentUrlsToFetch.length > 0) {
-      await Promise.allSettled(
-        studentUrlsToFetch.map(async src => {
-          try {
-            const extractedText = await parseDocumentCached(src.url!, src.name, userGeminiKeys);
-            if (extractedText && extractedText.trim()) {
-              docMap.set(src.name.toLowerCase(), extractedText);
-            }
-          } catch (parseErr) {
-            console.warn(`Could not parse student document ${src.name}:`, parseErr);
-          }
-        })
-      );
-    }
-
-    // Compile student documents
-    const compiledStudentDocs: RawDocument[] = [];
-    for (const src of studentSources) {
-      const lowerName = src.name.toLowerCase();
-      let text = docMap.get(lowerName) || '';
-      if (!text) {
-        for (const [key, val] of docMap.entries()) {
-          if (key.includes(lowerName) || lowerName.includes(key)) {
-            text = val;
-            break;
-          }
-        }
-      }
-      if (text && text.trim() && !compiledStudentDocs.some(d => d.title === src.name)) {
-        compiledStudentDocs.push({
-          title: src.name,
-          text,
-          metadata: {
-            sectionId: src.sectionId,
-            sectionName: src.sectionName,
-            chapter: src.chapter || extractChapterNumber(src.name) || undefined,
-            courseId: moodleCourseId,
-            courseCode,
-          },
-        });
-        relevantDocTitles.push(src.name);
-      }
-    }
-
-    // If any LMS source has no chunks in Supabase (or table empty / offline fallback), also compile missing LMS docs to memory
-    const missingLmsSources = lmsSources.filter(src => {
-      const lower = src.name.toLowerCase();
-      const hasChunks = storedLmsChunks.some(c => c.docTitle.toLowerCase() === lower);
-      return !hasChunks && !docMap.has(lower) && src.url;
-    });
-    if (missingLmsSources.length > 0) {
-      await Promise.allSettled(
-        missingLmsSources.map(async src => {
-          try {
-            const extractedText = await parseDocumentCached(src.url!, src.name, userGeminiKeys);
-            if (extractedText && extractedText.trim()) {
-              docMap.set(src.name.toLowerCase(), extractedText);
-            }
-          } catch {}
-        })
-      );
-    }
-
-    if (missingLmsSources.length > 0 || (storedLmsChunks.length === 0 && lmsSources.length > 0)) {
-      for (const src of (missingLmsSources.length > 0 ? missingLmsSources : lmsSources)) {
+      // Compile student documents
+      const compiledStudentDocs: RawDocument[] = [];
+      for (const src of studentSources) {
         const lowerName = src.name.toLowerCase();
         let text = docMap.get(lowerName) || '';
         if (!text) {
@@ -728,15 +688,62 @@ export async function POST(request: Request) {
           relevantDocTitles.push(src.name);
         }
       }
-    }
 
-    // Index student documents into RAM chunks
-    let indexedStudentChunks: DocumentChunk[] = [];
-    if (compiledStudentDocs.length > 0) {
-      try {
-        indexedStudentChunks = await indexDocuments(compiledStudentDocs);
-      } catch (idxErr) {
-        console.warn('Index student documents error:', idxErr);
+      // If any LMS source has no chunks in Supabase (or table empty / offline fallback), also compile missing LMS docs to memory
+      const missingLmsSources = lmsSources.filter(src => {
+        const lower = src.name.toLowerCase();
+        const hasChunks = storedLmsChunks.some(c => c.docTitle.toLowerCase() === lower);
+        return !hasChunks && !docMap.has(lower) && src.url;
+      });
+      if (missingLmsSources.length > 0) {
+        await Promise.allSettled(
+          missingLmsSources.map(async src => {
+            try {
+              const extractedText = await parseDocumentCached(src.url!, src.name, userGeminiKeys);
+              if (extractedText && extractedText.trim()) {
+                docMap.set(src.name.toLowerCase(), extractedText);
+              }
+            } catch {}
+          })
+        );
+      }
+
+      if (missingLmsSources.length > 0 || (storedLmsChunks.length === 0 && lmsSources.length > 0)) {
+        for (const src of (missingLmsSources.length > 0 ? missingLmsSources : lmsSources)) {
+          const lowerName = src.name.toLowerCase();
+          let text = docMap.get(lowerName) || '';
+          if (!text) {
+            for (const [key, val] of docMap.entries()) {
+              if (key.includes(lowerName) || lowerName.includes(key)) {
+                text = val;
+                break;
+              }
+            }
+          }
+          if (text && text.trim() && !compiledStudentDocs.some(d => d.title === src.name)) {
+            compiledStudentDocs.push({
+              title: src.name,
+              text,
+              metadata: {
+                sectionId: src.sectionId,
+                sectionName: src.sectionName,
+                chapter: src.chapter || extractChapterNumber(src.name) || undefined,
+                courseId: moodleCourseId,
+                courseCode,
+              },
+            });
+            relevantDocTitles.push(src.name);
+          }
+        }
+      }
+
+      // Index student documents into RAM chunks
+      if (compiledStudentDocs.length > 0) {
+        try {
+          indexedStudentChunks = await indexDocuments(compiledStudentDocs);
+        } catch (idxErr) {
+          console.warn('Index student documents error:', idxErr);
+        }
       }
     }
 
@@ -764,8 +771,11 @@ export async function POST(request: Request) {
     let relevantChunks: DocumentChunk[] = [];
     let isParametricFallback = false;
 
-    if (ragMode === 'creative') {
-      // Creative mode: answer freely from general/professional knowledge without restricting or comparing to course sources
+    if (skipRagAndRerank) {
+      // Layer 0 (student_progress) & Creative mode: skip RAG retrieval & Cohere rerank completely
+      if (isStudentProgress) {
+        console.log('[Layer 0] Skipped document parsing, RAG retrieval, and Cohere rerank for student_progress');
+      }
       documentContext = '';
       ragDocuments = [];
       relevantChunks = [];
@@ -961,7 +971,7 @@ export async function POST(request: Request) {
       }
     }
 
-    if (allCandidateChunks.length === 0 && ragMode === 'hybrid') {
+    if (!isStudentProgress && allCandidateChunks.length === 0 && ragMode === 'hybrid') {
       isParametricFallback = true;
     }
 

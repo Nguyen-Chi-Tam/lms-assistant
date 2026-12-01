@@ -296,6 +296,7 @@ export async function executeWithGeminiPool<T>(
 
   const attemptedKeyIndices = new Set<number>();
   let lastError: unknown = null;
+  let quotaFailureCount = 0;
 
   while (attemptedKeyIndices.size < slots.length) {
     signal?.throwIfAborted();
@@ -335,21 +336,31 @@ export async function executeWithGeminiPool<T>(
         errStr.includes('rate limit');
 
       if (isQuota) {
+        quotaFailureCount++;
         markKeyBlocked(slot, String(err));
         // Loop continues to try the next key immediately!
         continue;
       }
 
-      const is503 = errStr.includes('503') || errStr.includes('unavailable') || errStr.includes('overloaded');
+      const is503 =
+        errStr.includes('503') ||
+        errStr.includes('unavailable') ||
+        errStr.includes('overloaded') ||
+        errStr.includes('high demand');
       if (is503) {
-        console.warn(`[Gemini Pool] Key #${slot.index + 1} encountered 503 transient error, rotating to next key...`);
-        await new Promise(r => setTimeout(r, 600));
-        continue;
+        // 503 high-demand is model/service-wide, not key-specific: fail fast instead of looping across keys or faking a 429.
+        console.warn(`[Gemini Pool] Key #${slot.index + 1} encountered 503 service unavailable; failing fast without misclassifying as 429.`);
+        throw err;
       }
 
       // If it's a fatal validation or syntax error, don't loop endlessly across all keys
       throw err;
     }
+  }
+
+  // Only fabricate a 429 pool-exhausted error if keys were actually rate-limited.
+  if (lastError && quotaFailureCount === 0 && slots.some(s => Date.now() >= s.blockedUntil)) {
+    throw lastError;
   }
 
   // If all keys were exhausted due to quota/rate limit:

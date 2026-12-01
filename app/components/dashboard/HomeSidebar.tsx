@@ -206,7 +206,7 @@ export function HomeSidebar({
           style={{ marginTop: 3, textDecoration: 'none' }}
         >
           <GraduationCap size={17} />
-          <span>Mở Moodle</span>
+          <span>Mở LMS</span>
           <ExternalLink size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
         </a>
       )}

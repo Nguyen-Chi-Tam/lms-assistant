@@ -1,0 +1,795 @@
+Q:Khoan đã, tôi có ý này:
+Đề xuất các bài viết, trang web theo các môn học ta đang học, thứ này có thể thực hiện mà không cần can thiệp database chứ?
+A:Hoàn toàn làm được mà không cần thêm bảng hay sửa một dòng schema nào ở cả database Moodle lẫn Supabase. Toàn bộ tính năng này có thể vận hành theo cơ chế **stateless (không lưu trạng thái máy chủ)** kết hợp bộ nhớ đệm ngay trên trình duyệt.
+
+Cách triển khai gọn nhẹ gồm 3 mắt xích tận dụng hạ tầng hiện có của `lms-assistant`:
+
+* **1. Lấy ngữ cảnh tự động từ dữ liệu đã tải sẵn:** Khi sinh viên mở một môn học, giao diện vốn đã có tên môn, danh sách các chương/section (từ `core_course_get_contents`) và chủ đề bài kiểm tra gần nhất. Hệ thống chỉ cần trích xuất tên môn cùng tên chương đang học ở tuần hiện tại làm từ khóa đầu vào.
+* **2. Truy xuất đường dẫn thật qua API mở (tránh AI tự bịa link chết 404):** Thay vì yêu cầu mô hình ngôn ngữ tự nghĩ ra URL (vốn rất hay dẫn tới trang lỗi), luồng xử lý gọi thẳng các API tìm kiếm công khai miễn phí không cần đăng ký thẻ, sau đó dùng **Puter.js** (hoặc khóa BYOK của sinh viên) để chọn lọc 3–4 liên kết sát bài học nhất và viết 1 câu tóm tắt lý do nên đọc:
+* *Khối môn lý thuyết / đại cương:* Gọi **Wikipedia API** hoặc **Semantic Scholar API** (miễn phí, không cần API key) để lấy bài tổng quan và tài liệu tham khảo chuẩn.
+* *Khối môn lập trình / công nghệ:* Gọi **Dev.to API**, **MDN Search API** hoặc **HackerNews Algolia API** để lấy bài hướng dẫn thực hành, ví dụ mã nguồn và các trang mô phỏng trực quan.
+
+
+* **3. Lưu cache ngay trên `localStorage` của trình duyệt:** Danh sách bài viết sau khi tổng hợp được lưu cục bộ theo khóa `rec_articles_<courseId>_<tên_chương>` với hạn dùng 5–7 ngày. Sinh viên mở lại môn học sẽ thấy thẻ gợi ý hiện ra tức thì mà không tốn thêm quota API hay phát sinh bất kỳ truy vấn ghi nào vào Supabase.
+
+Ví dụ ngay với môn **Cấu trúc dữ liệu và Giải thuật** trên LMS giả định của bạn: khi hệ thống đọc được section đang mở là *"Cây nhị phân tìm kiếm"* (hoặc phát hiện sinh viên vừa mất điểm ở phần duyệt cây), bảng điều khiển môn học sẽ tự đẩy ra 3 thẻ gợi ý nhỏ gọn: một trang mô phỏng trực quan từng bước chạy thuật toán (như *VisuAlgo*), một bài blog phân tích trực quan kèm code minh họa, và một trang tổng hợp các bẫy thường gặp khi cài đặt con trỏ.
+
+Bạn muốn bộ lọc ưu tiên nguồn tài liệu theo hướng nào (bài viết hướng dẫn thực hành/blog kỹ thuật, tài liệu học thuật/bài báo mở, hay tự động phân loại theo nhóm môn học)?
+Q: Có cách nào tích hợp nó mà cũng không can thiệp AI luôn (nếu được, hoặc Puter cho những trường hợp trên), và cho tôi một số nguồn mà nó thông thái ở mọi ngành nghề luôn chứ không chỉ đặc thù cho IT?
+A:Có thể triển khai tính năng này **hoàn toàn không dùng AI** (0 token, 0 chi phí API) và **không đụng tới database**, bằng cách kết hợp bộ lọc từ khóa thuần thuật toán (Regex + Stop-words) với các API tri thức mở hỗ trợ gọi trực tiếp từ trình duyệt (CORS) và lưu đệm qua `localStorage`.
+
+---
+
+### 1. Kiến trúc "Zero-AI, Zero-DB" và điểm chạm của Puter.js
+
+Toàn bộ luồng đề xuất chạy ngay trên trình duyệt của sinh viên khi mở trang môn học thông qua 3 bước thuần JavaScript:
+
+1. **Tách từ khóa sạch bằng thuật toán (không cần LLM):**
+Dữ liệu lấy từ Moodle vốn đã có **Tên môn học** (ví dụ: *Kinh tế vi mô*, *Luật dân sự*, *Sinh học phân tử*) và **Tên chương/section đang mở** (ví dụ: *Chương 3: Cung cầu và giá cả thị trường*). Một hàm Regex nhỏ sẽ tự động gọt bỏ các tiền tố hành chính (`Chương 1:`, `Tuần 4 -`, `Slide`, `Giáo trình`, `Bài tập`, mã học phần `ECO101`...) để giữ lại đúng cụm danh từ chuyên ngành làm từ khóa tìm kiếm.
+2. **Gọi song song các kho tri thức mở hỗ trợ CORS (`Promise.allSettled`):**
+Trình duyệt gửi trực tiếp truy vấn tới các API công khai miễn phí (không cần API key, không qua server trung gian), sau đó chấm điểm xếp hạng theo độ trùng khớp từ khóa và ưu tiên nguồn tiếng Việt trước, nguồn học thuật tiếng Anh sau.
+3. **Lưu đệm trên `localStorage`:**
+Kết quả được lưu theo khóa `study_recs_${courseId}_${cleanTopic}` với thời hạn 7 ngày. Lần mở trang tiếp theo hiển thị ngay lập tức mà không gọi lại mạng.
+
+**Khi nào mới cần dùng tới Puter.js (tùy chọn dự phòng)?**
+Chỉ kích hoạt **Puter.js** phía client ở đúng 2 tình huống ngoại lệ để không tốn tài nguyên mặc định:
+
+* Tên chương trên Moodle đặt quá chung chung hoặc mã hóa (ví dụ: *"Chuyên đề tự chọn 2"*, *"Seminar nhóm"*), khiến bộ lọc Regex không ra từ khóa chuyên ngành.
+* Sinh viên chủ động bấm nút **"Tóm tắt tiếng Việt"** trên một bài báo khoa học tiếng Anh vừa được gợi ý.
+
+---
+
+### 2. Năm nguồn API mở "thông thái" ở mọi ngành nghề
+
+Tất cả các nguồn dưới đây đều **miễn phí 100%, không cần đăng ký API key, không giới hạn thẻ tín dụng** và hỗ trợ CORS để gọi thẳng từ frontend:
+
+| Nguồn API | Phạm vi ngành nghề | Điểm mạnh & Dữ liệu trả về |
+| --- | --- | --- |
+| **Wikipedia API**<br>
+
+<br>(`vi.wikipedia.org` & `en.wikipedia.org`) | **Mọi ngành nghề** (Kinh tế, Luật, Văn học, Lịch sử, Sinh học, Toán, Kỹ thuật...) | Giải thích khái niệm nền tảng bằng tiếng Việt chuẩn xác; có sẵn đoạn tóm tắt (`extract`) và ảnh minh họa để render thành thẻ bài viết đẹp mắt. |
+| **OpenAlex API**<br>
+
+<br>(`api.openalex.org`) | **250+ triệu công trình khoa học đa ngành** (Nông lâm, Du lịch, Môi trường, Y sinh, Xã hội học, CNTT...) | Kho dữ liệu học thuật mở lớn nhất hiện nay; lọc được riêng các bài có **file PDF miễn phí (`is_oa:true`)**, kèm số lượt trích dẫn để xếp hạng độ uy tín. |
+| **DOAJ API**<br>
+
+<br>(`doaj.org/api`) | **Tạp chí khoa học bình duyệt mở** (Giáo dục, Quản trị kinh doanh, Nhân văn, Khoa học tự nhiên...) | Trả về các bài nghiên cứu đã qua phản biện học thuật từ hơn 20.000 tạp chí uy tín trên thế giới, phù hợp cho sinh viên làm tiểu luận và khóa luận. |
+| **Crossref API**<br>
+
+<br>(`api.crossref.org`) | **150+ triệu xuất bản phẩm toàn cầu** (Sách chuyên khảo, kỷ yếu hội thảo, tạp chí pháp lý & kinh tế) | Chuẩn hóa metadata xuất bản (tác giả, nhà xuất bản, năm, link DOI gốc), rất mạnh ở các ngành Luật, Kinh tế học và Khoa học xã hội. |
+| **Open Library API**<br>
+
+<br>(`openlibrary.org`) | **Thư viện sách & giáo trình mở đa lĩnh vực** (Toán học, Vật lý, Ngôn ngữ, Nghệ thuật, Lịch sử...) | Tìm nhanh đầu sách giáo khoa, sách tham khảo kinh điển và liên kết đọc trực tuyến miễn phí theo từng chủ đề môn học. |
+
+---
+
+### 3. Đoạn mã mẫu tích hợp trực tiếp vào `lms-assistant` (0 AI, 0 DB)
+
+Bạn có thể tạo tệp `lib/learning/external-resources.ts` với đoạn mã TypeScript thuần dưới đây để tự động sinh danh sách 4–5 tài liệu tham khảo cho bất kỳ môn học nào:
+
+```typescript
+export interface RecommendedResource {
+  id: string;
+  title: string;
+  snippet: string;
+  url: string;
+  source: 'Wikipedia' | 'OpenAlex' | 'OpenLibrary';
+  language: 'vi' | 'en';
+}
+
+// 1. Gọt sạch từ khóa hành chính mà không cần dùng AI
+export function extractCleanTopic(courseName: string, sectionName?: string): string {
+  const stripNoise = (text: string) =>
+    text
+      .replace(/^[A-Z]{2,5}\d{2,4}\s*[-–:]\s*/i, '') // Bỏ mã học phần (VD: ECO102 - ...)
+      .replace(/^(chương|bài|phần|tuần|buổi|mục|module|unit|chapter)\s*\d*\s*[:.-]?\s*/i, '')
+      .replace(/\b(slide|giáo trình|bài giảng|bài tập|tài liệu|ôn tập|kiểm tra|thảo luận|điểm danh)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const cleanCourse = stripNoise(courseName);
+  const cleanSection = sectionName ? stripNoise(sectionName) : '';
+
+  // Nếu tên chương quá ngắn hoặc chung chung, dùng tên môn học
+  if (!cleanSection || cleanSection.length < 4 || /^(chung|general|new section)$/i.test(cleanSection)) {
+    return cleanCourse;
+  }
+  return `${cleanSection} ${cleanCourse}`;
+}
+
+// 2. Truy xuất đa ngành từ Wikipedia (VI) + OpenAlex (Khoa học mở đa ngành)
+export async function getCourseRecommendations(
+  courseId: number,
+  courseName: string,
+  sectionName?: string
+): Promise<RecommendedResource[]> {
+  const topic = extractCleanTopic(courseName, sectionName);
+  if (!topic) return [];
+
+  const cacheKey = `lms_recs_v1_${courseId}_${topic.toLowerCase()}`;
+  if (typeof window !== 'undefined') {
+    const cached = localStorage.getItem(cacheKey);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (Date.now() - parsed.timestamp < 7 * 24 * 60 * 60 * 1000) {
+        return parsed.items;
+      }
+    }
+  }
+
+  const encoded = encodeURIComponent(topic);
+  const [wikiRes, openAlexRes] = await Promise.allSettled([
+    fetch(`https://vi.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encoded}&format=json&origin=*&srlimit=3`).then((r) => r.json()),
+    fetch(`https://api.openalex.org/works?search=${encoded}&filter=is_oa:true&per-page=3`).then((r) => r.json()),
+  ]);
+
+  const results: RecommendedResource[] = [];
+
+  if (wikiRes.status === 'fulfilled' && wikiRes.value?.query?.search) {
+    for (const item of wikiRes.value.query.search) {
+      results.push({
+        id: `wiki-${item.pageid}`,
+        title: item.title,
+        snippet: item.snippet.replace(/<[^>]+>/g, '') + '...',
+        url: `https://vi.wikipedia.org/?curid=${item.pageid}`,
+        source: 'Wikipedia',
+        language: 'vi',
+      });
+    }
+  }
+
+  if (openAlexRes.status === 'fulfilled' && openAlexRes.value?.results) {
+    for (const work of openAlexRes.value.results) {
+      const url = work.open_access?.oa_url || work.doi;
+      if (!url || !work.title) continue;
+      results.push({
+        id: `oa-${work.id}`,
+        title: work.title,
+        snippet: `Công bố năm ${work.publication_year || 'N/A'} • ${work.primary_location?.source?.display_name || 'Tài liệu khoa học mở'}`,
+        url,
+        source: 'OpenAlex',
+        language: 'en',
+      });
+    }
+  }
+
+  if (typeof window !== 'undefined' && results.length > 0) {
+    localStorage.setItem(cacheKey, JSON.stringify({ timestamp: Date.now(), items: results }));
+  }
+
+  return results;
+}
+
+```
+
+Bạn muốn đặt khối thẻ gợi ý tài liệu tham khảo này ở vị trí nào trên giao diện (ngay bên dưới danh sách chương trong trang chi tiết môn học, hay thành một widget nhỏ ở trang Bảng điều khiển tổng quan)?
+Q:Hừm, thế nếu tôi muốn hành xử nó giống search engine như Google hay Bing thì sao? Tức là tìm kiếm mọi nguồn ấy
+A:Để biến tính năng gợi ý thành một bộ máy tìm kiếm toàn mạng (quét mọi blog, trang tin, bài giảng đại học, tài liệu PDF công khai, diễn đàn...) giống hệt Google hay Bing mà vẫn giữ nguyên tiêu chí **0 AI – 0 Database**, bạn cần một cầu nối trung gian vì trình duyệt không thể tự cào trực tiếp trang kết quả của Google/Bing do bị chặn CORS và CAPTCHA.
+
+Có 3 kiến trúc gọn nhẹ nhất để tích hợp thẳng vào Next.js (kết hợp `localStorage` cache 7 ngày để tiết kiệm lượt gọi):
+
+| Phương án | Cơ chế & Phạm vi tìm kiếm | Hạn mức miễn phí | Độ phù hợp với `lms-assistant` |
+| --- | --- | --- | --- |
+| **1. Serper.dev** *(hoặc Tavily)* | Gọi API trả về JSON kết quả **Google Search thật** theo thời gian thực (hỗ trợ lọc tiếng Việt `gl=vn`, `hl=vi`). | **2.500 lượt miễn phí** khi đăng ký (không cần thẻ tín dụng). | **Nhanh nhất (5 phút xong):** Chỉ cần 1 API route proxy trên Next.js, tốc độ phản hồi dưới 1 giây. |
+| **2. Self-host SearXNG trên AWS EC2** | Bộ máy tìm kiếm tổng hợp mã nguồn mở (chạy 1 container Docker ~150MB RAM), gộp kết quả từ **Google + Bing + DuckDuckGo + Wikipedia** và xuất JSON (`?format=json`). | **Không giới hạn vĩnh viễn**, 0 đồng, không cần API key. | **Tối ưu nhất về dài hạn:** Đặt chung trên máy chủ AWS EC2 sẵn có, không bao giờ lo cạn quota. |
+| **3. Google Programmable Search (CSE)** | Nhúng trực tiếp công cụ tìm kiếm toàn web của Google vào giao diện và truyền tự động từ khóa môn học vào qua JS. | **Không giới hạn lượt hiển thị** trên giao diện web (hoặc 100 lượt JSON API/ngày). | **Không cần code backend:** Không tốn API route, giao diện kết quả do Google tự render. |
+
+---
+
+### Cách triển khai chuẩn (Dùng Serper.dev hoặc SearXNG qua Next.js API Route)
+
+Kiến trúc gồm 2 phần tách biệt để không làm lộ API key ra trình duyệt và vẫn tận dụng bộ nhớ đệm cục bộ:
+
+#### Bước 1: Tạo API Route trung gian tại `app/api/web-search/route.ts`
+
+Route này nhận từ khóa sạch từ hàm `extractCleanTopic()`, gọi sang Serper.dev (hoặc đổi URL sang SearXNG nếu bạn dựng trên EC2) và chuẩn hóa kết quả về một định dạng duy nhất:
+
+```typescript
+import { NextRequest, NextResponse } from 'next/server';
+
+export async function GET(req: NextRequest) {
+  const q = req.nextUrl.searchParams.get('q')?.trim();
+  if (!q) {
+    return NextResponse.json({ results: [] });
+  }
+
+  const apiKey = process.env.SERPER_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json({ error: 'Thiếu SERPER_API_KEY' }, { status: 500 });
+  }
+
+  const res = await fetch('https://google.serper.dev/search', {
+    method: 'POST',
+    headers: {
+      'X-API-KEY': apiKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      q,
+      gl: 'vn', // Ưu tiên kết quả tại Việt Nam
+      hl: 'vi', // Giao diện & ngôn ngữ ưu tiên tiếng Việt
+      num: 6,   // Lấy 6 kết quả đầu tiên
+    }),
+  });
+
+  if (!res.ok) {
+    return NextResponse.json({ results: [] }, { status: res.status });
+  }
+
+  const data = await res.json();
+  const organic = Array.isArray(data.organic) ? data.organic : [];
+
+  const results = organic.map((item: any, idx: number) => ({
+    id: `web-${idx}-${item.position ?? idx}`,
+    title: item.title,
+    snippet: item.snippet || '',
+    url: item.link,
+    domain: (() => {
+      try {
+        return new URL(item.link).hostname.replace(/^www\./, '');
+      } catch {
+        return 'web';
+      }
+    })(),
+  }));
+
+  return NextResponse.json({ results });
+}
+
+```
+
+#### Bước 2: Gọi từ Client kèm bộ lọc tên miền rác & Cache `localStorage`
+
+Ở phía trình duyệt, bạn giữ nguyên hàm tách từ khóa thuần thuật toán (không AI) và thêm một bước lọc nhẹ để loại bỏ các trang mạng xã hội hoặc trang giải bài tập thuê trước khi lưu vào `localStorage`:
+
+```typescript
+const BLOCKED_DOMAINS = ['facebook.com', 'tiktok.com', 'shopee.vn', 'lazada.vn', 'youtube.com'];
+
+export async function searchWebForCourse(courseId: number, cleanTopic: string) {
+  const cacheKey = `lms_web_search_v1_${courseId}_${cleanTopic.toLowerCase()}`;
+  const cached = localStorage.getItem(cacheKey);
+
+  if (cached) {
+    const parsed = JSON.parse(cached);
+    // Dùng lại trong 7 ngày để tiết kiệm quota miễn phí
+    if (Date.now() - parsed.timestamp < 7 * 24 * 60 * 60 * 1000) {
+      return parsed.items;
+    }
+  }
+
+  const res = await fetch(`/api/web-search?q=${encodeURIComponent(cleanTopic)}`);
+  const data = await res.json();
+
+  const filtered = (data.results || [])
+    .filter((item: any) => !BLOCKED_DOMAINS.some((bad) => item.domain.includes(bad)))
+    .slice(0, 4);
+
+  if (filtered.length > 0) {
+    localStorage.setItem(cacheKey, JSON.stringify({ timestamp: Date.now(), items: filtered }));
+  }
+
+  return filtered;
+}
+
+```
+
+*(Mẹo nhỏ giúp kết quả sát việc học hơn hẳn mà không cần AI: khi ghép truy vấn `q`, nếu sinh viên bấm nút lọc **"Tìm tài liệu PDF / Slide"**, bạn chỉ cần nối thêm chuỗi `filetype:pdf` vào cuối `cleanTopic` — Google/Serper sẽ trả về toàn bộ giáo trình và bài giảng PDF từ các trường đại học trên toàn thế giới).*
+
+Bạn muốn đi theo hướng dùng **Serper.dev** (nhanh gọn qua API key miễn phí) hay muốn tôi gửi lệnh Docker để dựng **SearXNG** không giới hạn ngay trên con EC2 `52.65.38.178` của bạn?
+Q: Vả lại tôi xây dựng nó theo khuynh hướng cho người học tìm hiểu thêm nhiều thứ ngoài giáo trình. Ví dụ như tìm thêm một vài Web framework theo nhiều ngôn ngữ khác nữa ấy
+A: Để hệ thống đóng vai trò như một **la bàn khám phá ngoài giáo trình** (từ một môn *Lập trình Web* cơ bản tự mở rộng sang hệ sinh thái framework của Python, Go, Java, Rust, hoặc mở rộng sang các trường phái/công cụ thực tế ở mọi ngành học khác) mà vẫn **không đụng tới database**, bạn chỉ cần thêm một lớp **Mở rộng truy vấn (Query Expansion)** nằm ngay trước bước gọi Search Engine (`/api/web-search`).
+
+Có 2 cách triển khai lớp mở rộng này tùy theo mức độ tự động hóa bạn muốn:
+
+---
+
+### Cách 1: Thuần thuật toán qua các "Lăng kính khám phá" (0 AI – 0 DB)
+
+Thay vì chỉ tìm một chuỗi từ khóa tĩnh lấy từ tên chương, giao diện môn học hiển thị sẵn **3–4 thẻ lăng kính (Exploration Chips)**. Khi sinh viên bấm vào một thẻ, code tự ghép thêm toán tử tìm kiếm chuẩn của Google/Bing rồi đẩy qua `/api/web-search` (Serper.dev hoặc SearXNG) và lưu cache vào `localStorage`:
+
+* **Lăng kính 1 — Công cụ & Hệ sinh thái thay thế:**
+* *Mẫu truy vấn:* `"${cleanTopic}" frameworks OR tools OR alternatives OR "các công nghệ phổ biến"`
+* *Tác dụng:* Với môn Web, Google/Bing sẽ tự trả về các bài tổng hợp đa ngôn ngữ (Node.js, Django/FastAPI, Spring Boot, Laravel, ASP.NET...). Với ngành Kinh tế hay Quản trị, nó tự kéo về các mô hình hoặc phần mềm quản lý thay thế ngoài sách giáo khoa.
+
+
+* **Lăng kính 2 — Ứng dụng thực tế & Case Study:**
+* *Mẫu truy vấn:* `"${cleanTopic}" "case study" OR "real world" OR "ứng dụng thực tế"`
+* *Tác dụng:* Lọc bỏ các trang định nghĩa lý thuyết thuần túy, ưu tiên bài phân tích cách doanh nghiệp hoặc dự án thực tế áp dụng kiến thức đó.
+
+
+* **Lăng kính 3 — Cộng đồng & Dự án mở:**
+* *Mẫu truy vấn:* `"${cleanTopic}" (site:github.com OR site:dev.to OR site:medium.com OR site:reddit.com)`
+* *Tác dụng:* Đưa thẳng người học tới các kho mã nguồn mẫu, bài viết chia sẻ kinh nghiệm thực chiến và thảo luận chuyên sâu trên toàn cầu.
+
+
+
+---
+
+### Cách 2: Puter.js sinh "Từ khóa rẽ nhánh" + Search Engine lấy bài thật (Đa ngành, 0 chi phí server)
+
+Nếu bạn muốn hệ thống tự động biết môn *Lập trình Web* nên rẽ nhánh tìm kiếm theo các ngôn ngữ khác nhau (`FastAPI Python`, `Spring Boot Java`, `Gin Go`, `Next.js TypeScript`), hoặc môn *Tâm lý học* nên rẽ nhánh sang các trường phái thực hành (`CBT`, `Tâm lý học hành vi`, `Tâm lý học nhận thức`), hãy dùng **Puter.js** ở phía trình duyệt để làm đúng một nhiệm vụ siêu nhẹ: **sinh ra 4 từ khóa tìm kiếm rẽ nhánh**, sau đó dùng **Search Engine API** để lấy kết quả web thật cho từng nhánh.
+
+Cách kết hợp này giải quyết triệt để hai nhược điểm cố hữu: AI không bao giờ tự bịa ra đường link hỏng (vì link do Google/Bing trả về), và server của bạn không tốn đồng nào cho LLM hay database.
+
+```typescript
+export interface ExplorationBranch {
+  label: string;       // Nhãn hiển thị trên UI (VD: "Hệ sinh thái Python (FastAPI)")
+  searchQuery: string; // Từ khóa đẩy sang /api/web-search
+  results: Array<{
+    id: string;
+    title: string;
+    snippet: string;
+    url: string;
+    domain: string;
+  }>;
+}
+
+// 1. Dùng Puter.js (client-side) để rẽ nhánh từ khóa đa chiều cho bất kỳ ngành học nào
+async function generateBranchQueries(courseName: string, topic: string): Promise<Array<{ label: string; query: string }>> {
+  const puter = (window as any).puter;
+  // Fallback 0-AI nếu trình duyệt chưa tải Puter.js
+  if (!puter?.ai?.chat) {
+    return [
+      { label: 'Công cụ & Framework liên quan', query: `${topic} ${courseName} frameworks OR tools comparison` },
+      { label: 'Ứng dụng thực tế', query: `${topic} ${courseName} real world case study` },
+      { label: 'Tài nguyên mở rộng', query: `${topic} roadmap best practices` },
+    ];
+  }
+
+  const prompt = `Môn học: "${courseName}", Chủ đề: "${topic}".
+Hãy gợi ý 4 hướng tìm hiểu mở rộng thực tế ngoài giáo trình (ví dụ nếu là lập trình thì mở rộng sang các ngôn ngữ/framework phổ biến khác; nếu là ngành khác thì mở rộng sang các trường phái, công cụ hoặc ứng dụng thực tiễn).
+Chỉ trả về JSON thuần dạng mảng, không giải thích:
+[{"label": "Tên nhánh ngắn gọn", "query": "từ khóa tìm kiếm Google tối ưu"}]`;
+
+  const response = await puter.ai.chat(prompt, { model: 'gpt-4o-mini' });
+  const rawText = typeof response === 'string' ? response : response?.message?.content || '[]';
+  const jsonMatch = rawText.match(/\[[\s\S]*\]/);
+  return jsonMatch ? JSON.parse(jsonMatch[0]).slice(0, 4) : [];
+}
+
+// 2. Kết hợp nhánh từ khóa với Search Engine thật + Cache 7 ngày trên localStorage
+export async function exploreBeyondCurriculum(courseId: number, courseName: string, topic: string): Promise<ExplorationBranch[]> {
+  const cacheKey = `lms_explore_v1_${courseId}_${topic.toLowerCase()}`;
+  const cached = localStorage.getItem(cacheKey);
+  if (cached) {
+    const parsed = JSON.parse(cached);
+    if (Date.now() - parsed.timestamp < 7 * 24 * 60 * 60 * 1000) {
+      return parsed.branches;
+    }
+  }
+
+  const branches = await generateBranchQueries(courseName, topic);
+
+  const populated = await Promise.all(
+    branches.map(async (b) => {
+      const res = await fetch(`/api/web-search?q=${encodeURIComponent(b.query)}`);
+      const data = await res.json();
+      return {
+        label: b.label,
+        searchQuery: b.query,
+        results: (data.results || []).slice(0, 3),
+      };
+    })
+  );
+
+  const validBranches = populated.filter((b) => b.results.length > 0);
+  if (validBranches.length > 0) {
+    localStorage.setItem(cacheKey, JSON.stringify({ timestamp: Date.now(), branches: validBranches }));
+  }
+
+  return validBranches;
+}
+
+```
+
+Với luồng này, ngay khi sinh viên mở một môn học, giao diện có thể hiển thị từng nhóm thẻ theo chủ đề mở rộng (ví dụ: *Nhánh Python/FastAPI*, *Nhánh Go/Gin*, *Nhánh Java/Spring Boot*, kèm một ô tìm kiếm tự do ở trên cùng để sinh viên tự gõ bất kỳ từ khóa nào họ tò mò thêm).
+
+Bạn muốn dùng **Serper.dev** (qua API key miễn phí 2.500 lượt) hay dựng **SearXNG** trên server AWS của bạn làm backend cho `/api/web-search`?
+Q: Tôi triển khai serverless trên Vercel thì vẫn dùng được chứ?
+A: Hoàn toàn dùng được và chạy rất mượt trên mô hình serverless của Vercel, vì toàn bộ luồng xử lý này là **stateless (không lưu trạng thái)** và không cần duy trì kết nối nền dài hạn:
+
+* **Puter.js và `localStorage`:** Chạy 100% trên trình duyệt của người học, không tiêu tốn bất kỳ tài nguyên CPU hay thời gian thực thi nào của Vercel Function.
+* **API Route `/api/web-search`:** Hoạt động như một Vercel Serverless Function siêu nhẹ, chỉ mở kết nối HTTP trong khoảng 0,5–1,5 giây để lấy JSON từ Serper.dev (hoặc SearXNG trên EC2) rồi đóng ngay.
+
+Khi triển khai lên Vercel, bạn chỉ cần lưu ý **3 tinh chỉnh nhỏ** sau để hệ thống ổn định và tiết kiệm tài nguyên nhất:
+
+### 1. Bật Vercel Edge Cache (`s-maxage`) để tiết kiệm quota cho cả lớp
+
+Ngoài lớp cache `localStorage` trên trình duyệt của từng cá nhân, hãy gắn thêm header `Cache-Control` cho phản hồi của `/api/web-search`. Khi 40 sinh viên cùng mở môn *Cấu trúc dữ liệu & Giải thuật*, Vercel CDN sẽ lưu đệm kết quả tại máy chủ biên trong 24 giờ — **cả lớp chỉ tốn đúng 1 lượt gọi API tìm kiếm** thay vì 40 lượt.
+
+### 2. Đặt giới hạn thời gian (`AbortSignal.timeout`) để tránh lỗi `504`
+
+Gói Vercel Hobby giới hạn thời gian chạy mặc định của Serverless Function là 10 giây. Khi mở rộng 3–4 nhánh chủ đề cùng lúc, bạn nên dùng `Promise.allSettled` ở client kết hợp với `AbortSignal.timeout(4500)` ở server để nếu một truy vấn bị chậm, hàm serverless vẫn trả về ngay các nhánh đã có kết quả thay vì bị Vercel ngắt ngang vì quá giờ.
+
+### 3. Cấu hình biến môi trường hoặc cổng kết nối EC2
+
+* **Nếu dùng Serper.dev:** Chỉ cần vào dự án trên Vercel $\rightarrow$ **Settings** $\rightarrow$ **Environment Variables**, thêm khóa `SERPER_API_KEY` rồi bấm **Redeploy** là xong.
+* **Nếu dùng SearXNG tự dựng trên EC2 (`52.65.38.178`):** Vì Vercel Function gọi từ ngoài internet vào EC2, bạn cần mở cổng tương ứng trong **AWS Security Group** (hoặc cấu hình Nginx reverse proxy qua domain sẵn có `[https://moodletvk.duckdns.org/search](https://moodletvk.duckdns.org/search)`) để Vercel kết nối được.
+
+Dưới đây là bản `app/api/web-search/route.ts` đã tích hợp sẵn **Vercel Edge Cache** và **chống timeout** để bạn dùng ngay trên Vercel:
+
+```typescript
+import { NextRequest, NextResponse } from 'next/server';
+
+export async function GET(req: NextRequest) {
+  const q = req.nextUrl.searchParams.get('q')?.trim();
+  if (!q) {
+    return NextResponse.json({ results: [] });
+  }
+
+  const apiKey = process.env.SERPER_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json({ error: 'Thiếu SERPER_API_KEY' }, { status: 500 });
+  }
+
+  try {
+    const res = await fetch('https://google.serper.dev/search', {
+      method: 'POST',
+      headers: {
+        'X-API-KEY': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ q, gl: 'vn', hl: 'vi', num: 6 }),
+      signal: AbortSignal.timeout(4500), // Ngắt an toàn trước giới hạn 10s của Vercel Hobby
+    });
+
+    if (!res.ok) {
+      return NextResponse.json({ results: [] }, { status: res.status });
+    }
+
+    const data = await res.json();
+    const organic = Array.isArray(data.organic) ? data.organic : [];
+
+    const results = organic.map((item: any, idx: number) => ({
+      id: `web-${idx}-${item.position ?? idx}`,
+      title: item.title,
+      snippet: item.snippet || '',
+      url: item.link,
+      domain: (() => {
+        try {
+          return new URL(item.link).hostname.replace(/^www\./, '');
+        } catch {
+          return 'web';
+        }
+      })(),
+    }));
+
+    return NextResponse.json(
+      { results },
+      {
+        headers: {
+          // Vercel CDN cache 24 giờ, dùng bản cũ trong lúc làm mới ngầm 7 ngày
+          'Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=604800',
+        },
+      }
+    );
+  } catch {
+    return NextResponse.json({ results: [] }, { status: 200 });
+  }
+}
+
+```
+
+Bạn định chọn **Serper.dev** (nhanh gọn qua biến môi trường trên Vercel) hay muốn dựng **SearXNG** ngay trên con EC2 `52.65.38.178` để dùng không giới hạn?
+Q: Serper.dev, cùng với API của các nhà thông thái Wikipedia, OpenAlex,...
+A: Kết hợp **Serper.dev** (quét toàn mạng như Google) với bộ ba kho tri thức mở **Wikipedia + OpenAlex + Open Library** tạo thành một cỗ máy khám phá đa ngành hoàn chỉnh: không đụng tới database, không tốn chi phí AI phía server, và bao phủ từ khái niệm nền tảng, nghiên cứu học thuật đến các hệ sinh thái công nghệ mở rộng ngoài giáo trình.
+
+### Kiến trúc phối hợp 3 tầng (0 DB – 2 lớp Cache)
+
+| Tầng dữ liệu | Nguồn gọi | Cách gọi & Nhiệm vụ | Cơ chế tiết kiệm Quota |
+| --- | --- | --- | --- |
+| **1. Nền tảng & Học thuật** | **Wikipedia (VI)**<br>
+
+<br>**OpenAlex**<br>
+
+<br>**Open Library** | Gọi trực tiếp từ trình duyệt (hỗ trợ CORS, không cần API key) để lấy định nghĩa chuẩn, bài báo khoa học mở (`is_oa:true`) và đầu sách tham khảo ở mọi ngành. | Miễn phí không giới hạn; cache 7 ngày trên `localStorage`. |
+| **2. Mở rộng thực tế** | **Serper.dev** *(Google Search API)* | Gọi qua `/api/web-search` trên Vercel để tìm blog kỹ thuật, framework đa ngôn ngữ, case study doanh nghiệp và tài liệu thực chiến. | **2 lớp cache:** `localStorage` (7 ngày) + **Vercel CDN Edge Cache** (`s-maxage=86400`) giúp cả lớp chỉ tốn 1 lượt gọi cho cùng chủ đề. |
+| **3. Rẽ nhánh chủ đề** | **Puter.js** *(Client)* + Regex Fallback | Tự động tách từ khóa sạch từ tên môn/chương, dùng Puter.js gợi ý 3 hướng mở rộng ngoài giáo trình (kèm bộ mẫu dự phòng 0-AI). | Chạy 100% trên trình duyệt người học. |
+
+---
+
+### Bước 1: Tạo API Route cho Serper.dev (`app/api/web-search/route.ts`)
+
+Route này giữ bí mật `SERPER_API_KEY` trên Vercel, tự lọc bỏ mạng xã hội/trang thương mại điện tử và gắn header cache tại máy chủ biên của Vercel:
+
+```typescript
+import { NextRequest, NextResponse } from 'next/server';
+
+const BLOCKED_DOMAINS = [
+  'facebook.com',
+  'tiktok.com',
+  'instagram.com',
+  'shopee.vn',
+  'lazada.vn',
+  'tiki.vn',
+  'scribd.com',
+];
+
+export async function GET(req: NextRequest) {
+  const q = req.nextUrl.searchParams.get('q')?.trim();
+  if (!q) {
+    return NextResponse.json({ results: [] });
+  }
+
+  const apiKey = process.env.SERPER_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json({ error: 'Thiếu SERPER_API_KEY' }, { status: 500 });
+  }
+
+  try {
+    const res = await fetch('https://google.serper.dev/search', {
+      method: 'POST',
+      headers: {
+        'X-API-KEY': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        q,
+        gl: 'vn',
+        hl: 'vi',
+        num: 8,
+      }),
+      signal: AbortSignal.timeout(4500),
+    });
+
+    if (!res.ok) {
+      return NextResponse.json({ results: [] }, { status: res.status });
+    }
+
+    const data = await res.json();
+    const organic = Array.isArray(data.organic) ? data.organic : [];
+
+    const results = organic
+      .map((item: any, idx: number) => {
+        let domain = 'web';
+        try {
+          domain = new URL(item.link).hostname.replace(/^www\./, '');
+        } catch {}
+
+        return {
+          id: `serper-${idx}-${item.position ?? idx}`,
+          title: item.title || '',
+          snippet: item.snippet || '',
+          url: item.link || '',
+          domain,
+        };
+      })
+      .filter(
+        (item: { url: string; domain: string }) =>
+          item.url && !BLOCKED_DOMAINS.some((bad) => item.domain.includes(bad))
+      )
+      .slice(0, 5);
+
+    return NextResponse.json(
+      { results },
+      {
+        headers: {
+          'Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=604800',
+        },
+      }
+    );
+  } catch {
+    return NextResponse.json({ results: [] }, { status: 200 });
+  }
+}
+
+```
+
+---
+
+### Bước 2: Tạo bộ tổng hợp tri thức đa nguồn (`lib/learning/knowledge-explorer.ts`)
+
+Tệp này hợp nhất kết quả từ **Wikipedia**, **OpenAlex**, **Open Library** và **Serper.dev** về cùng một cấu trúc thẻ `KnowledgeCard`, đồng thời tự động rẽ nhánh khám phá theo từng ngành học:
+
+```typescript
+export type KnowledgeCategory = 'encyclopedia' | 'academic' | 'books' | 'ecosystem';
+
+export interface KnowledgeCard {
+  id: string;
+  title: string;
+  snippet: string;
+  url: string;
+  sourceLabel: string;
+  category: KnowledgeCategory;
+  branchTag?: string; // Nhãn nhánh mở rộng (VD: "Hệ sinh thái Python", "Ứng dụng thực tế")
+}
+
+export interface ExplorationBundle {
+  topic: string;
+  branches: Array<{ label: string; query: string }>;
+  items: KnowledgeCard[];
+}
+
+// 1. Tách từ khóa chuyên ngành sạch từ tên môn & tên chương Moodle
+export function extractCleanTopic(courseName: string, sectionName?: string): string {
+  const clean = (s: string) =>
+    s
+      .replace(/^[A-Z]{2,5}\d{2,4}\s*[-–:]\s*/i, '')
+      .replace(/^(chương|bài|phần|tuần|buổi|mục|module|unit|chapter)\s*\d*\s*[:.-]?\s*/i, '')
+      .replace(/\b(slide|giáo trình|bài giảng|bài tập|tài liệu|ôn tập|kiểm tra|thảo luận|điểm danh)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const c = clean(courseName);
+  const s = sectionName ? clean(sectionName) : '';
+  if (!s || s.length < 4 || /^(chung|general|new section)$/i.test(s)) return c;
+  return `${s} - ${c}`;
+}
+
+// 2. Sinh 3 nhánh mở rộng ngoài giáo trình (Puter.js client-side + Fallback 0-AI)
+async function buildExpansionBranches(
+  courseName: string,
+  topic: string
+): Promise<Array<{ label: string; query: string }>> {
+  const fallbackBranches = [
+    {
+      label: 'Công cụ & Hệ sinh thái mở rộng',
+      query: `${topic} frameworks OR tools OR alternatives comparison`,
+    },
+    {
+      label: 'Ứng dụng thực tế & Case Study',
+      query: `${topic} "case study" OR "ứng dụng thực tế"`,
+    },
+    {
+      label: 'Tài liệu & Giáo trình mở (PDF)',
+      query: `${topic} filetype:pdf`,
+    },
+  ];
+
+  const puter = typeof window !== 'undefined' ? (window as any).puter : null;
+  if (!puter?.ai?.chat) return fallbackBranches;
+
+  try {
+    const prompt = `Môn học: "${courseName}", Chủ đề hiện tại: "${topic}".
+Hãy tạo 3 truy vấn tìm kiếm Google để sinh viên khám phá mở rộng ngoài giáo trình (nếu là lập trình thì mở rộng sang các ngôn ngữ/framework phổ biến khác; nếu là kinh tế, luật, y sinh, nông lâm, xã hội... thì mở rộng sang trường phái, công cụ hoặc nghiên cứu thực tiễn).
+Chỉ trả về JSON thuần dạng mảng:
+[{"label": "Tên nhánh ngắn gọn (tối đa 5 từ)", "query": "từ khóa tìm kiếm tối ưu"}]`;
+
+    const res = await puter.ai.chat(prompt, { model: 'gpt-4o-mini' });
+    const raw = typeof res === 'string' ? res : res?.message?.content || '';
+    const match = raw.match(/\[[\s\S]*\]/);
+    if (!match) return fallbackBranches;
+
+    const parsed = JSON.parse(match[0]);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed.slice(0, 3) : fallbackBranches;
+  } catch {
+    return fallbackBranches;
+  }
+}
+
+// 3. Hàm chính: Gọi song song Wikipedia + OpenAlex + Open Library + Serper.dev
+export async function exploreCourseKnowledge(
+  courseId: number,
+  courseName: string,
+  sectionName?: string
+): Promise<ExplorationBundle> {
+  const topic = extractCleanTopic(courseName, sectionName);
+  const coreKeyword = topic.split(' - ')[0].trim() || courseName;
+  const cacheKey = `lms_knowledge_hub_v1_${courseId}_${topic.toLowerCase()}`;
+
+  if (typeof window !== 'undefined') {
+    const cached = localStorage.getItem(cacheKey);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (Date.now() - parsed.timestamp < 7 * 24 * 60 * 60 * 1000) {
+        return parsed.bundle;
+      }
+    }
+  }
+
+  const branches = await buildExpansionBranches(courseName, topic);
+  const encodedCore = encodeURIComponent(coreKeyword);
+
+  // Chạy song song 4 nguồn tri thức
+  const [wikiRes, openAlexRes, openLibRes, ...serperResults] = await Promise.allSettled([
+    // A. Wikipedia Tiếng Việt (CORS origin=*)
+    fetch(
+      `https://vi.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodedCore}&format=json&origin=*&srlimit=3`
+    ).then((r) => r.json()),
+
+    // B. OpenAlex Khoa học mở đa ngành (Polite pool)
+    fetch(
+      `https://api.openalex.org/works?search=${encodedCore}&filter=is_oa:true&per-page=3&mailto=lms-assistant@example.com`
+    ).then((r) => r.json()),
+
+    // C. Open Library Sách & Giáo trình mở
+    fetch(`https://openlibrary.org/search.json?q=${encodedCore}&limit=2`).then((r) => r.json()),
+
+    // D. Serper.dev cho từng nhánh mở rộng ngoài giáo trình
+    ...branches.map((b) =>
+      fetch(`/api/web-search?q=${encodeURIComponent(b.query)}`).then((r) => r.json())
+    ),
+  ]);
+
+  const items: KnowledgeCard[] = [];
+
+  // Map Wikipedia
+  if (wikiRes.status === 'fulfilled' && wikiRes.value?.query?.search) {
+    for (const w of wikiRes.value.query.search) {
+      items.push({
+        id: `wiki-${w.pageid}`,
+        title: w.title,
+        snippet: w.snippet.replace(/<[^>]+>/g, '') + '...',
+        url: `https://vi.wikipedia.org/?curid=${w.pageid}`,
+        sourceLabel: 'Wikipedia',
+        category: 'encyclopedia',
+      });
+    }
+  }
+
+  // Map OpenAlex
+  if (openAlexRes.status === 'fulfilled' && openAlexRes.value?.results) {
+    for (const work of openAlexRes.value.results) {
+      const url = work.open_access?.oa_url || work.doi;
+      if (!url || !work.title) continue;
+      items.push({
+        id: `oa-${work.id}`,
+        title: work.title,
+        snippet: `Năm ${work.publication_year || 'N/A'} • ${work.primary_location?.source?.display_name || 'Công trình khoa học mở'} • ${work.cited_by_count ?? 0} trích dẫn`,
+        url,
+        sourceLabel: 'OpenAlex',
+        category: 'academic',
+      });
+    }
+  }
+
+  // Map Open Library
+  if (openLibRes.status === 'fulfilled' && openLibRes.value?.docs) {
+    for (const doc of openLibRes.value.docs) {
+      if (!doc.key || !doc.title) continue;
+      const author = Array.isArray(doc.author_name) ? doc.author_name[0] : 'Nhiều tác giả';
+      items.push({
+        id: `ol-${doc.key}`,
+        title: doc.title,
+        snippet: `Sách tham khảo • Tác giả: ${author} (${doc.first_publish_year || 'N/A'})`,
+        url: `https://openlibrary.org${doc.key}`,
+        sourceLabel: 'Open Library',
+        category: 'books',
+      });
+    }
+  }
+
+  // Map Serper.dev theo từng nhánh mở rộng
+  serperResults.forEach((res, idx) => {
+    if (res.status === 'fulfilled' && Array.isArray(res.value?.results)) {
+      const branchLabel = branches[idx]?.label || 'Mở rộng';
+      for (const web of res.value.results.slice(0, 3)) {
+        items.push({
+          id: `${web.id}-b${idx}`,
+          title: web.title,
+          snippet: web.snippet,
+          url: web.url,
+          sourceLabel: web.domain,
+          category: 'ecosystem',
+          branchTag: branchLabel,
+        });
+      }
+    }
+  });
+
+  const bundle: ExplorationBundle = { topic, branches, items };
+
+  if (typeof window !== 'undefined' && items.length > 0) {
+    localStorage.setItem(cacheKey, JSON.stringify({ timestamp: Date.now(), bundle }));
+  }
+
+  return bundle;
+}
+
+```
+
+---
+
+### Bước 3: Cấu hình biến môi trường trên Vercel & Local
+
+1. Đăng ký tài khoản miễn phí tại `serper.dev` (nhận sẵn 2.500 lượt tìm kiếm Google JSON API, không yêu cầu thẻ tín dụng) và sao chép API Key.
+2. Thêm biến sau vào tệp `.env.local` ở máy cá nhân và trong mục **Settings $\rightarrow$ Environment Variables** trên Vercel:
+```env
+SERPER_API_KEY=your_serper_api_key_here
+
+```
+
+
+3. Trên giao diện React của trang chi tiết khóa học, bạn có thể lọc mảng `bundle.items` thành 4 tab nhỏ gọn theo thuộc tính `category`: **Tất cả**, **Mở rộng thực tế** (`ecosystem` — hiển thị kèm badge `branchTag`), **Tổng quan** (`encyclopedia`), và **Học thuật & Sách** (`academic` + `books`), kèm một ô tìm kiếm tự do gọi thẳng `/api/web-search?q=...` để sinh viên tự tra cứu bất cứ ý tưởng nào nảy ra trong lúc học.
+
+Bạn muốn tôi viết tiếp component giao diện thẻ khám phá này theo phong cách dark-mode tối giản để gắn vào trang khóa học của bạn không?

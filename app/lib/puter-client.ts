@@ -324,6 +324,20 @@ export async function askPuterStream(
   return full;
 }
 
+export async function askPuterText(prompt: string, model = PUTER_DEFAULT_MODEL): Promise<string> {
+  if (typeof window === 'undefined' || !window.puter?.ai?.chat) {
+    throw new Error('Puter SDK chưa sẵn sàng trên trình duyệt.');
+  }
+  if (!isPuterSignedIn()) {
+    throw new Error('Chưa đăng nhập tài khoản Puter.');
+  }
+
+  const response = await window.puter.ai.chat(prompt, { model });
+  const text = extractText(response as PuterChatResponse | string).trim();
+  if (!text) throw new Error('Puter không trả về nội dung trả lời.');
+  return text;
+}
+
 export async function askPuterJSON<T>(prompt: string, model = PUTER_DEFAULT_MODEL): Promise<T> {
   if (typeof window === 'undefined' || !window.puter?.ai?.chat) {
     throw new Error('Puter SDK chưa sẵn sàng trên trình duyệt.');

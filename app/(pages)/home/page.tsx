@@ -23,6 +23,7 @@ import {
   CalendarClock,
 } from 'lucide-react';
 import dynamic from 'next/dynamic';
+import { inspirationalQuotes } from '@/app/mock-data';
 import { CourseCard } from '@/app/components/course/CourseCard';
 
 const QuizAnalysisModal = dynamic(
@@ -249,7 +250,15 @@ function Dashboard({
 }) {
   const router = useRouter();
   const [profileUser, setProfileUser] = useState<MoodleUser | null>(user ?? null);
+  const [quote, setQuote] = useState(inspirationalQuotes[0]);
   const [currentDateTime, setCurrentDateTime] = useState<string>('');
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setQuote(inspirationalQuotes[Math.floor(Math.random() * inspirationalQuotes.length)]);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     // Làm mới danh sách khóa học đã check-in nhanh mỗi khi mở web hoặc F5 ở Trang chủ
@@ -631,29 +640,42 @@ function Dashboard({
       ) : (<>
       {/* Hero */}
       <section className="hero-row">
-        <div>
-          <p className="eyebrow" suppressHydrationWarning>
-            {currentDateTime || 'Hôm nay'}
-          </p>
+        <div className="hero-content" style={{ flex: '1 1 auto', width: '100%', minWidth: 0 }}>
+          <div
+            className="hero-top-line"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              width: '100%',
+              flexWrap: 'nowrap',
+              marginBottom: '6px',
+            }}
+          >
+            <p className="eyebrow" style={{ marginBottom: 0, minWidth: 0 }} suppressHydrationWarning>
+              {currentDateTime || 'Hôm nay'}
+            </p>
+            <div className="hero-quick-actions hero-quick-actions-mobile">
+              <a
+                href={lmsHomeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-secondary-clean"
+                title="Mở Moodle LMS"
+              >
+                <GraduationCap size={14} />
+                <span>Mở LMS</span>
+                <ExternalLink size={12} />
+              </a>
+            </div>
+          </div>
           <h1 suppressHydrationWarning>
             {getGreeting(new Date().getHours())}, {profileUser?.fullname || 'Học viên'}
           </h1>
-          <p className="subtitle">
-            {courses.length} khóa học · {deadlines.length} hoạt động sắp tới
+          <p className="subtitle" suppressHydrationWarning>
+            &ldquo;{quote.text}&rdquo; <small>— {quote.author}</small>
           </p>
-        </div>
-        <div className="hero-quick-actions hero-quick-actions-mobile">
-          <a
-            href={lmsHomeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-secondary-clean"
-            title="Mở Moodle LMS"
-          >
-            <GraduationCap size={14} />
-            <span>Mở Moodle</span>
-            <ExternalLink size={12} />
-          </a>
         </div>
       </section>
 
