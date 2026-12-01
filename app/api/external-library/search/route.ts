@@ -491,6 +491,7 @@ export async function POST(request: NextRequest) {
       courseName?: string;
       userId?: number;
       discoverMode?: boolean;
+      forceSearch?: boolean;
       existingSourceNames?: string[];
       existingSourceUrls?: string[];
       branches?: Partial<SearchBranches>;
@@ -520,14 +521,16 @@ export async function POST(request: NextRequest) {
         : []
     );
 
-    // 0-token Scope Gatekeeper (defense-in-depth): cut off Layer 0 & Layer 3, gate server AI on Tier 2
+    // 0-token Scope Gatekeeper (defense-in-depth): cut off Layer 0 & Layer 3, gate server AI on Tier 2.
+    // If forceSearch is explicitly requested by the user, allow raw 0-AI retrieval (0 server tokens).
+    const forceSearch = Boolean(body.forceSearch);
     const scope = classifyExternalLibraryScope({
       query: rawQuery,
       courseName,
       existingSourceNames: existingNames,
       discoverMode,
     });
-    if (scope.blocked) {
+    if (scope.blocked && !forceSearch) {
       return NextResponse.json({
         blocked: true,
         scopeTier: scope.tier,
@@ -537,8 +540,8 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const effectiveSkipServerExpand = Boolean(body.skipServerExpand) || !scope.allowServerAi;
-    const effectiveSkipServerRank = Boolean(body.skipServerRank) || !scope.allowServerAi;
+    const effectiveSkipServerExpand = forceSearch || Boolean(body.skipServerExpand) || !scope.allowServerAi;
+    const effectiveSkipServerRank = forceSearch || Boolean(body.skipServerRank) || !scope.allowServerAi;
 
     const userId = typeof body.userId === 'number' ? body.userId : undefined;
     let aiMode: 'puter' | 'server_explore_light' | 'zero_ai' = body.skipServerExpand ? 'puter' : 'zero_ai';

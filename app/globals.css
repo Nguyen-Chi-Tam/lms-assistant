@@ -2660,6 +2660,10 @@ button {
 .external-library-blocked { max-width: 920px; margin: 16px auto; padding: 16px 18px; border-radius: 12px; border: 1px solid rgba(240,163,178,.28); background: rgba(185,43,71,.08); display: flex; flex-direction: column; gap: 6px; }
 .external-library-blocked-head { display: inline-flex; align-items: center; gap: 8px; color: #f7cbd4; font-size: 13.5px; }
 .external-library-blocked p { margin: 0; color: #cbd5e1; font-size: 12.5px; line-height: 1.55; }
+.external-library-blocked-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.external-library-force-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(240,163,178,.35); background: rgba(185,43,71,.18); color: #f8fafc; font-size: 12px; font-weight: 600; cursor: pointer; transition: background .15s, border-color .15s; }
+.external-library-force-btn:hover:not(:disabled) { background: rgba(185,43,71,.32); border-color: rgba(240,163,178,.6); }
+.external-library-force-btn:disabled { opacity: .55; cursor: not-allowed; }
 .external-library-results-head > div:last-child { display: flex; flex-wrap: wrap; gap: 5px; }
 .external-library-results-head button { padding: 5px 9px; color: #a39eb5; background: rgba(255,255,255,.05); border-radius: 999px; font-size: 11px; }
 .external-library-results-head button.active { background: rgba(185,43,71,.25); color: #fff; }
@@ -11327,7 +11331,8 @@ body {
     height: 58px !important;
     min-height: 58px !important;
     max-height: 58px !important;
-    background: rgba(14, 12, 24, 0.92) !important;
+    background: rgba(29, 16, 22, 0.94) !important;
+    border-bottom: 1px solid rgba(224, 108, 130, 0.22) !important;
     -webkit-backdrop-filter: blur(16px) !important;
     backdrop-filter: blur(16px) !important;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
@@ -16989,10 +16994,10 @@ body {
 
 /* Clean TopBar */
 .course-topbar-root {
-  background: #121014;
+  background: linear-gradient(90deg, #1d1016 0%, #160d12 50%, #1a0f15 100%);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(224, 108, 130, 0.22);
 }
 .course-topbar-logo {
   box-shadow: none;
@@ -17070,10 +17075,11 @@ body {
 @media (min-width: 769px) {
   .home-sidebar {
     width: 240px;
-    background: #121014;
+    background: linear-gradient(180deg, #1d1016 0%, #170d12 52%, #130b0f 100%);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    border-right: 1px solid rgba(224, 108, 130, 0.2);
+    box-shadow: inset -1px 0 0 rgba(185, 43, 71, 0.08);
     padding: 18px 12px 14px;
   }
   .app-shell.home-shell > .content {
@@ -17248,8 +17254,8 @@ body {
     z-index: 45;
     display: block;
     padding: 6px 10px;
-    background: #121014;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: linear-gradient(90deg, #1d1016 0%, #160d12 100%);
+    border-bottom: 1px solid rgba(224, 108, 130, 0.22);
   }
   .home-mobile-tabs-track {
     position: relative;

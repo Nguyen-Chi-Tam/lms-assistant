@@ -3,6 +3,7 @@ import { Geist } from 'next/font/google';
 import './globals.css';
 import { NotificationManager } from '@/app/components/ui/NotificationManager';
 import { AuraBackground } from '@/app/components/ui/AuraBackground';
+import { PointerGlow } from '@/app/components/ui/PointerGlow';
 import { ErrorBoundary } from '@/app/components/ui/ErrorBoundary';
 import { PuterProvider } from '@/app/components/providers/PuterProvider';
 import { MoodleNavigationSync } from '@/app/components/providers/MoodleNavigationSync';
@@ -45,6 +46,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="vi" className="dark">
       <body className={geist.variable}>
+        <PointerGlow />
         <MoodleNavigationSync />
         <NotificationManager />
         <AuraBackground>

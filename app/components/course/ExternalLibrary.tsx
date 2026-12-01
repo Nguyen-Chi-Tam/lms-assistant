@@ -195,11 +195,12 @@ export function ExternalLibrary({
     }
   }
 
-  async function search(event?: FormEvent) {
+  async function search(event?: FormEvent, options?: { force?: boolean }) {
     event?.preventDefault();
     if (loading) return;
-    const value = query.trim();
-    const discoverMode = !value;
+    const force = Boolean(options?.force);
+    const value = (force && !query.trim() ? searchedQuery : query).trim();
+    const discoverMode = !force && !value;
     const effectiveLabel = value || courseName;
     if (!effectiveLabel) return;
 
@@ -214,7 +215,7 @@ export function ExternalLibrary({
       existingSourceNames,
       discoverMode,
     });
-    if (scope.blocked) {
+    if (scope.blocked && !force) {
       const nextBlocked = { tier: scope.tier, reason: scope.reason };
       setResources([]);
       setBlockedInfo(nextBlocked);
@@ -233,7 +234,7 @@ export function ExternalLibrary({
     const sessionCache = getCourseSessionCache(courseId);
     const queryKey = discoverMode
       ? `__discover__:${existingSourceNames.length}:${savedUrlSet.size}`
-      : value.toLowerCase();
+      : `${force ? '__force__:' : ''}${value.toLowerCase()}`;
 
     try {
       const cached = sessionCache.byQuery.get(queryKey);
@@ -253,7 +254,8 @@ export function ExternalLibrary({
       }
 
       const userId = getStoredUserId();
-      const canUsePuter = scope.allowClientAi && isPuterSignedIn();
+      // Forced searches always stay 0-AI so bypassing the gatekeeper never wastes AI tokens
+      const canUsePuter = !force && scope.allowClientAi && isPuterSignedIn();
 
       // Frontline: Puter.js on browser (0 server tokens) -> fallback to server 'explore_light' (Tier 1 only, no Gemini) -> 0-AI
       let clientBranches: SearchBranches | null = null;
@@ -261,7 +263,7 @@ export function ExternalLibrary({
         clientBranches = await expandWithPuter(value, discoverMode);
       }
 
-      const skipServerAi = Boolean(clientBranches) || !scope.allowServerAi;
+      const skipServerAi = force || Boolean(clientBranches) || !scope.allowServerAi;
       const apiRes = await fetch('/api/external-library/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -270,6 +272,7 @@ export function ExternalLibrary({
           courseName,
           userId,
           discoverMode,
+          forceSearch: force,
           existingSourceNames,
           existingSourceUrls: Array.from(savedUrlSet),
           branches: clientBranches ?? undefined,
@@ -433,6 +436,17 @@ export function ExternalLibrary({
                 </strong>
               </div>
               <p>{blockedInfo.reason}</p>
+              <div className="external-library-blocked-actions">
+                <button
+                  type="button"
+                  className="external-library-force-btn"
+                  disabled={loading}
+                  onClick={() => void search(undefined, { force: true })}
+                >
+                  <Search size={13} />
+                  <span>Vẫn tìm kiếm (0-AI)</span>
+                </button>
+              </div>
             </div>
           ) : !loading && visibleResources.length === 0 ? (
             <div className="external-library-empty">Không tìm thấy tài liệu mới phù hợp ngoài những nguồn bạn đã có.</div>
