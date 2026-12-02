@@ -136,21 +136,11 @@ export async function GET(request: Request) {
                 continue;
               }
 
-              const itemModule = (item.itemmodule || '').toLowerCase();
-              const itemName = (item.itemname || '').toLowerCase();
-              if (
-                itemModule === 'attendance' ||
-                itemModule.includes('attendance') ||
-                itemName.includes('attendance') ||
-                itemName.includes('điểm danh')
-              ) {
-                continue;
-              }
-
               const rawScore = Number(item.graderaw);
               if (isNaN(rawScore)) continue;
 
               let maxScore = Number(item.grademax ?? 10);
+              if (maxScore <= 0) continue;
               // Handle Moodle scale quirks (e.g. maxScore=100 for a 10-point quiz)
               if (maxScore === 100 && rawScore <= 10) {
                 maxScore = 10;

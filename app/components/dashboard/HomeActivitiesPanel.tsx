@@ -422,9 +422,10 @@ export function HomeActivitiesPanel({
               <button
                 key={k}
                 type="button"
-                className={statusFilter === k ? 'active' : ''}
+                className={`status-${k} ${statusFilter === k ? 'active' : ''}`.trim()}
                 onClick={() => setStatusFilter(k)}
               >
+                {k !== 'all' && <span className={`activity-status-dot ${k}`} aria-hidden="true" />}
                 {lbl}
               </button>
             ))}

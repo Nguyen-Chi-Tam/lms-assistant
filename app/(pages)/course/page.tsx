@@ -1482,26 +1482,16 @@ function CourseDetailContent() {
     };
   }, [activeCourse.id, user?.id, activeCourse.code]);
 
-  // Compute exam results for current active course ONLY (excluding attendance)
+  // Compute grade items for current active course (quizzes, homework, attendance)
   const courseExamResults = useMemo(() => {
     if (!moodle?.examResults?.length) return [];
-    return moodle.examResults.filter(r => {
-      const mod = (r.itemModule || '').toLowerCase();
-      const name = (r.name || '').toLowerCase();
-      if (
-        mod === 'attendance' ||
-        mod.includes('attendance') ||
-        name.includes('attendance') ||
-        name.includes('điểm danh')
-      ) {
-        return false;
-      }
-      return (
+    return moodle.examResults.filter(r =>
+      Boolean(
         (activeCourse.id && String(r.courseId) === String(activeCourse.id)) ||
-        (activeCourse.code && r.courseCode?.toLowerCase() === activeCourse.code.toLowerCase()) ||
-        (activeCourse.name && r.courseName?.toLowerCase() === activeCourse.name.toLowerCase())
-      );
-    });
+          (activeCourse.code && r.courseCode?.toLowerCase() === activeCourse.code.toLowerCase()) ||
+          (activeCourse.name && r.courseName?.toLowerCase() === activeCourse.name.toLowerCase())
+      )
+    );
   }, [moodle?.examResults, activeCourse.id, activeCourse.code, activeCourse.name]);
 
   // Compute course activities (Moodle deadlines & exams merged by base name)

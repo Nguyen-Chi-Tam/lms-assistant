@@ -542,6 +542,7 @@ export function CourseGradesLineChart({
                       fontSize="11"
                       fontWeight={isHovered ? '600' : '400'}
                     >
+                      <title>{bar.name}</title>
                       {bar.code}
                     </text>
                   </g>

@@ -1,15 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   CalendarDays,
+  FileCheck2,
   History,
   MessageSquare,
-  ShieldCheck,
   Sparkles,
-  Target,
-  TrendingUp,
 } from 'lucide-react';
 import type { Course, CourseAnalyticsItem, DashboardGradesResponse, ExamResult } from '@/app/types';
 import { useStoredTarget } from '@/app/lib/use-stored-target';
@@ -36,9 +34,6 @@ type CoursePerformance = {
   course: Course;
   grades: ExamResult[];
   average: number | null;
-  first: number | null;
-  latest: number | null;
-  trend: number | null;
 };
 
 const scoreOf = (grade: ExamResult) => (grade.maxScore ? (grade.score / grade.maxScore) * 10 : 0);
@@ -47,6 +42,14 @@ const TARGET_STORAGE_KEY = 'homepage-average-target';
 
 function formatScore(value: number | null) {
   return value === null ? '—' : value.toFixed(1);
+}
+
+function moduleLabel(itemModule?: string): string {
+  const mod = (itemModule || '').toLowerCase();
+  if (mod === 'assign') return 'Bài tập';
+  if (mod === 'attendance' || mod.includes('attendance')) return 'Điểm danh';
+  if (mod === 'quiz') return 'Kiểm tra';
+  return 'Đầu điểm';
 }
 
 function isSameGrade(a: ExamResult, b: ExamResult): boolean {
@@ -72,25 +75,26 @@ export function HomeLearningDashboard({
   const [selectedCourseKey, setSelectedCourseKey] = useState<string>('all');
   const [liveData, setLiveData] = useState<DashboardGradesResponse | null>(null);
 
-  const loadLiveGrades = useCallback(async () => {
-    try {
-      const token = window.localStorage.getItem('moodleToken');
-      const response = await fetch('/api/dashboard/grades?force=true', {
-        cache: 'no-store',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      const payload = (await response.json()) as DashboardGradesResponse;
-      if (response.ok || payload.mode === 'demo') {
-        setLiveData(payload);
-      }
-    } catch {
-      // keep local grades if live sync fails
-    }
-  }, []);
-
   useEffect(() => {
-    void loadLiveGrades();
-  }, [loadLiveGrades, userId]);
+    let cancelled = false;
+    const token = window.localStorage.getItem('moodleToken');
+    fetch('/api/dashboard/grades?force=true', {
+      cache: 'no-store',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then(async response => {
+        const payload = (await response.json()) as DashboardGradesResponse;
+        if (!cancelled && (response.ok || payload.mode === 'demo')) {
+          setLiveData(payload);
+        }
+      })
+      .catch(() => {
+        // keep local grades if live sync fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   const performances = useMemo<CoursePerformance[]>(
     () =>
@@ -104,16 +108,7 @@ export function HomeLearningDashboard({
           .sort((a, b) => (a.gradedAt || 0) - (b.gradedAt || 0));
         const normalized = courseGrades.map(scoreOf);
         const average = normalized.length ? normalized.reduce((sum, score) => sum + score, 0) / normalized.length : null;
-        const first = normalized[0] ?? null;
-        const latest = normalized.at(-1) ?? null;
-        return {
-          course,
-          grades: courseGrades,
-          average,
-          first,
-          latest,
-          trend: first !== null && latest !== null ? latest - first : null,
-        };
+        return { course, grades: courseGrades, average };
       }),
     [courses, grades]
   );
@@ -150,17 +145,33 @@ export function HomeLearningDashboard({
   const overallAverage = scoredCourses.length
     ? scoredCourses.reduce((sum, item) => sum + (item.average || 0), 0) / scoredCourses.length
     : null;
-  const strongest = scoredCourses.reduce<CoursePerformance | null>(
-    (best, item) => (!best || (item.average || 0) > (best.average || 0) ? item : best),
-    null
-  );
-  const improving = scoredCourses.filter(item => (item.trend || 0) > 0.2).length;
-  const declining = scoredCourses.filter(item => (item.trend || 0) < -0.2).length;
   const targetGap = overallAverage === null ? 0 : overallAverage - target;
   const averageStatus =
     overallAverage === null ? null : overallAverage >= target ? 'pass' : overallAverage >= target - 2 ? 'close' : 'fail';
 
-  // Section 3: Next 6 grades that came after latestResult, filtered by selectedCourseKey
+  const courseMetaMap = useMemo(() => {
+    const map = new Map<string, { color: string; name: string; code: string }>();
+    for (const c of courses) {
+      map.set(getCourseKey(c), {
+        color: c.color,
+        name: c.name,
+        code: c.code || c.name.slice(0, 8).toUpperCase(),
+      });
+    }
+    return map;
+  }, [courses]);
+
+  const resolveCourseDisplay = (grade: ExamResult) => {
+    const key = matchGradeToCourseKey(grade, courses);
+    const meta = courseMetaMap.get(key);
+    return {
+      color: meta?.color || '#e06c82',
+      name: meta?.name || grade.courseName || 'Khóa học Moodle',
+      code: meta?.code || grade.courseCode || (grade.courseName || 'MOODLE').slice(0, 8).toUpperCase(),
+    };
+  };
+
+  // Next 6 grades after latestResult, filtered by selectedCourseKey
   const recentFollowingGrades = useMemo(() => {
     const sorted = [...grades].sort((a, b) => (b.gradedAt || 0) - (a.gradedAt || 0));
     const filtered =
@@ -178,13 +189,7 @@ export function HomeLearningDashboard({
     };
   }, [grades, courses, selectedCourseKey, latestResult]);
 
-  const courseColorMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const c of courses) {
-      map.set(getCourseKey(c), c.color);
-    }
-    return map;
-  }, [courses]);
+  const latestCourseInfo = latestResult ? resolveCourseDisplay(latestResult) : null;
 
   return (
     <section className="home-learning-dashboard" aria-labelledby="home-learning-dashboard-title">
@@ -192,7 +197,7 @@ export function HomeLearningDashboard({
         <div>
           <h2 id="home-learning-dashboard-title">Bảng điểm</h2>
           <p>
-            Tổng hợp kết quả học tập theo khóa học
+            Tổng hợp điểm kiểm tra, bài tập và chuyên cần
             {liveData?.syncedAt
               ? ` · Cập nhật ${new Date(liveData.syncedAt).toLocaleString('vi-VN', {
                   day: '2-digit',
@@ -210,10 +215,30 @@ export function HomeLearningDashboard({
         </div>
       </div>
 
-      {/* 1. Average score */}
-      <div className="home-learning-dashboard-summary">
+      {/* 1. Simplified Top Row: Average Score + Latest Result */}
+      <div className="home-learning-top-row">
         <div className="home-learning-score-card primary">
-          <span>Điểm trung bình</span>
+          <div className="home-learning-avg-head">
+            <span>Điểm trung bình</span>
+            <div className="home-learning-target-inline" role="group" aria-label="Mục tiêu điểm trung bình">
+              <button
+                type="button"
+                className={target <= 6.0 ? 'active pass' : ''}
+                onClick={() => saveTarget(5.0)}
+                title="Mục tiêu qua môn (> 5.0)"
+              >
+                &gt; 5.0
+              </button>
+              <button
+                type="button"
+                className={target > 6.0 ? 'active excel' : ''}
+                onClick={() => saveTarget(8.0)}
+                title="Mục tiêu xuất sắc (> 8.0)"
+              >
+                &gt; 8.0
+              </button>
+            </div>
+          </div>
           <strong className={averageStatus ? `home-learning-avg-${averageStatus}` : ''}>
             {formatScore(overallAverage)}
             <small>/10</small>
@@ -221,138 +246,107 @@ export function HomeLearningDashboard({
           <div className={`home-learning-progress ${averageStatus || ''}`}>
             <i style={{ width: `${Math.min(100, Math.max(0, (overallAverage || 0) * 10))}%` }} />
           </div>
-          <em>{targetGap >= 0 ? `Đạt mục tiêu (+${targetGap.toFixed(1)})` : `Thiếu ${Math.abs(targetGap).toFixed(1)} điểm`}</em>
+          <em>
+            {overallAverage === null
+              ? 'Chưa có dữ liệu điểm'
+              : targetGap >= 0
+                ? `Đạt mục tiêu (+${targetGap.toFixed(1)})`
+                : `Thiếu ${Math.abs(targetGap).toFixed(1)} điểm so với mục tiêu ${target.toFixed(1)}`}
+          </em>
         </div>
-        <div className="home-learning-score-card">
-          <span>Môn cao nhất</span>
-          <strong className="home-learning-course-value">
-            {strongest ? strongest.course.code || strongest.course.name : '—'}
-          </strong>
-          <em>{strongest ? `${formatScore(strongest.average)}/10` : 'Chưa có dữ liệu'}</em>
-        </div>
-        <div className="home-learning-score-card">
-          <span>Xu hướng</span>
-          <strong className="home-learning-trend-value">
-            <TrendingUp size={18} /> {improving} cải thiện
-          </strong>
-          <em>{declining} môn cần chú ý</em>
-        </div>
-      </div>
 
-      <div className="home-learning-target">
-        <div>
-          <div className="home-learning-panel-title">
-            <Target size={16} /> Mục tiêu điểm trung bình
-            <span style={{ marginLeft: '6px', color: target <= 6.0 ? '#34d399' : '#e06c82', fontWeight: 600 }}>
-              ({target <= 6.0 ? '> 5.0' : '> 8.0'})
-            </span>
-          </div>
-          <p>{target <= 6.0 ? 'Mức qua môn (> 5.0)' : 'Mức giỏi / xuất sắc (> 8.0)'}</p>
-        </div>
-        <div className="home-learning-target-presets">
-          <button
-            type="button"
-            className={`home-learning-target-btn ${target <= 6.0 ? 'active pass-mode' : ''}`}
-            onClick={() => saveTarget(5.0)}
-            title="Mục tiêu qua môn (> 5.0)"
-          >
-            <ShieldCheck size={14} />
-            <span>Qua môn (&gt; 5.0)</span>
-          </button>
-          <button
-            type="button"
-            className={`home-learning-target-btn ${target > 6.0 ? 'active excel-mode' : ''}`}
-            onClick={() => saveTarget(8.0)}
-            title="Mục tiêu xuất sắc (> 8.0)"
-          >
-            <Sparkles size={14} />
-            <span>Xuất sắc (&gt; 8.0)</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 2. Latest grades */}
-      {latestResult && (
-        <div className="home-learning-latest-card">
-          <div className="home-learning-latest-left">
-            <div className="home-learning-latest-badge-row">
-              <span className="home-learning-latest-tag">
-                <Sparkles size={12} /> Kết quả bài thi mới nhất
-              </span>
-              <span className={`result-status-tag ${latestResult.passed ? 'pass' : 'fail'}`}>
-                {latestResult.passed ? '✓ Đạt' : '✕ Cần cải thiện'}
-              </span>
-              <span className="result-course-code">{(latestResult.courseCode || 'MOODLE').toUpperCase()}</span>
-              <span className="result-course-title" title={latestResult.courseName}>
-                {latestResult.courseName}
-              </span>
-            </div>
-            <h3 className="home-learning-latest-name" title={latestResult.name}>
-              {latestResult.name}
-            </h3>
-            {latestResult.feedback && latestResult.feedback !== '-' && (
-              <div className="home-learning-latest-feedback">
-                <MessageSquare size={13} style={{ flexShrink: 0, marginTop: '2px' }} />
-                <span>&ldquo;{latestResult.feedback}&rdquo;</span>
-              </div>
-            )}
-          </div>
-
-          <div className="home-learning-latest-right">
-            <div className="home-learning-latest-score-group">
-              <div className="home-learning-score-num-wrap">
-                <span className={`home-learning-score-val ${latestResult.passed ? 'pass' : 'fail'}`}>
-                  {formatGrade(latestResult.score)}
+        {latestResult ? (
+          <div className="home-learning-latest-card">
+            <div className="home-learning-latest-left">
+              <div className="home-learning-latest-badge-row">
+                <span className="home-learning-latest-tag">
+                  <Sparkles size={12} /> Kết quả mới nhất
                 </span>
-                <span className="home-learning-score-denom">/{formatGrade(latestResult.maxScore)}</span>
+                <span className="home-learning-mod-tag">{moduleLabel(latestResult.itemModule)}</span>
+                <span className={`result-status-tag ${latestResult.passed ? 'pass' : 'fail'}`}>
+                  {latestResult.passed ? '✓ Đạt' : '✕ Cần cải thiện'}
+                </span>
               </div>
-              <div className="home-learning-mini-track">
-                <div
-                  className={`result-progress-bar ${latestResult.passed ? 'pass' : 'fail'}`}
-                  style={{
-                    width: `${Math.min(100, Math.max(0, (latestResult.score / (latestResult.maxScore || 10)) * 100))}%`,
-                  }}
+              <h3 className="home-learning-latest-name" title={latestResult.name}>
+                {latestResult.name}
+              </h3>
+              <div className="home-learning-latest-course">
+                <span
+                  className="home-learning-course-dot"
+                  style={{ background: latestCourseInfo?.color || '#e06c82' }}
                 />
+                <span>{latestCourseInfo?.name || latestResult.courseName}</span>
               </div>
+              {latestResult.feedback && latestResult.feedback !== '-' && (
+                <div className="home-learning-latest-feedback">
+                  <MessageSquare size={13} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <span>&ldquo;{latestResult.feedback}&rdquo;</span>
+                </div>
+              )}
             </div>
 
-            {latestResult.gradedAt && (
-              <div className="home-learning-latest-date-tag">
-                <CalendarDays size={12} />
-                <span>
-                  {new Date(latestResult.gradedAt).toLocaleDateString('vi-VN', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    year: 'numeric',
-                  })}
-                </span>
+            <div className="home-learning-latest-right">
+              <div className="home-learning-latest-score-group">
+                <div className="home-learning-score-num-wrap">
+                  <span className={`home-learning-score-val ${latestResult.passed ? 'pass' : 'fail'}`}>
+                    {formatGrade(latestResult.score)}
+                  </span>
+                  <span className="home-learning-score-denom">/{formatGrade(latestResult.maxScore)}</span>
+                </div>
+                <div className="home-learning-mini-track">
+                  <div
+                    className={`result-progress-bar ${latestResult.passed ? 'pass' : 'fail'}`}
+                    style={{
+                      width: `${Math.min(100, Math.max(0, (latestResult.score / (latestResult.maxScore || 10)) * 100))}%`,
+                    }}
+                  />
+                </div>
               </div>
-            )}
 
-            {onOpenQuizAnalysis && (() => {
-              const isAnalyzed = !!latestResult?.attemptId && analyzedAttemptIds?.has(Number(latestResult.attemptId));
-              const route = resolveGradeRoute(latestResult, !!isAnalyzed);
-              return (
-                <button
-                  type="button"
-                  className="result-ai-btn home-learning-latest-ai-btn"
-                  onClick={() => onOpenQuizAnalysis(latestResult)}
-                  title={route.buttonTooltip}
-                  style={{
-                    background: route.buttonGradient,
-                    borderColor: route.borderColor,
-                  }}
-                >
-                  <Sparkles size={14} />
-                  <span>{route.buttonLabel}</span>
-                </button>
-              );
-            })()}
+              {Boolean(latestResult.gradedAt) && (
+                <div className="home-learning-latest-date-tag">
+                  <CalendarDays size={12} />
+                  <span>
+                    {new Date(latestResult.gradedAt!).toLocaleDateString('vi-VN', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                    })}
+                  </span>
+                </div>
+              )}
+
+              {onOpenQuizAnalysis && (() => {
+                const isAnalyzed = !!latestResult?.attemptId && analyzedAttemptIds?.has(Number(latestResult.attemptId));
+                const route = resolveGradeRoute(latestResult, !!isAnalyzed);
+                return (
+                  <button
+                    type="button"
+                    className="result-ai-btn home-learning-latest-ai-btn"
+                    onClick={() => onOpenQuizAnalysis(latestResult)}
+                    title={route.buttonTooltip}
+                    style={{
+                      background: route.buttonGradient,
+                      borderColor: route.borderColor,
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    <span>{route.buttonLabel}</span>
+                  </button>
+                );
+              })()}
+            </div>
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="home-learning-latest-card empty">
+            <p className="home-learning-empty" style={{ margin: 0 }}>
+              Chưa có đầu điểm nào được đồng bộ từ Moodle.
+            </p>
+          </div>
+        )}
+      </div>
 
-      {/* 3. Next 6 grades after latest + course filter + modal button */}
+      {/* 2. Next 6 grades after latest + course filter (full course names) + modal button */}
       <div className="home-learning-recent-section">
         <div className="home-learning-recent-head">
           <div className="home-learning-panel-title">
@@ -389,20 +383,27 @@ export function HomeLearningDashboard({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              className="home-learning-view-all-btn"
+              onClick={onOpenGradeHistory}
+            >
+              Xem tất cả điểm
+            </button>
           </div>
         </div>
 
         {recentFollowingGrades.items.length === 0 ? (
           <p className="home-learning-empty">
             {selectedCourseKey === 'all'
-              ? 'Chưa có thêm đầu điểm nào sau bài thi mới nhất.'
+              ? 'Chưa có thêm đầu điểm nào sau kết quả mới nhất.'
               : 'Không có thêm đầu điểm nào cho khóa học này.'}
           </p>
         ) : (
           <div className="home-learning-recent-list">
             {recentFollowingGrades.items.map((item, idx) => {
-              const key = matchGradeToCourseKey(item, courses);
-              const color = courseColorMap.get(key) || '#e06c82';
+              const info = resolveCourseDisplay(item);
               const s10 = scoreOf(item);
               const isAnalyzed = !!item.attemptId && analyzedAttemptIds?.has(Number(item.attemptId));
               const route = onOpenQuizAnalysis ? resolveGradeRoute(item, !!isAnalyzed) : null;
@@ -410,19 +411,19 @@ export function HomeLearningDashboard({
               return (
                 <div className="home-learning-recent-row" key={`${item.id}-${item.attemptId ?? idx}`}>
                   <div className="home-learning-recent-main">
-                    <span className="home-learning-course-dot" style={{ background: color }} />
-                    <span className="result-course-code">{(item.courseCode || 'MOODLE').toUpperCase()}</span>
+                    <span className="home-learning-course-dot" style={{ background: info.color }} />
+                    <span className="result-course-code">{info.code.toUpperCase()}</span>
                     <div className="home-learning-recent-title-wrap">
                       <strong title={item.name}>{item.name}</strong>
-                      <small>{item.courseName}</small>
+                      <small>{moduleLabel(item.itemModule)}</small>
                     </div>
                   </div>
 
                   <div className="home-learning-recent-meta">
-                    {item.gradedAt && (
+                    {Boolean(item.gradedAt) && (
                       <span className="home-learning-recent-date">
                         <CalendarDays size={12} />
-                        {new Date(item.gradedAt).toLocaleDateString('vi-VN', {
+                        {new Date(item.gradedAt!).toLocaleDateString('vi-VN', {
                           day: '2-digit',
                           month: '2-digit',
                           year: 'numeric',
@@ -433,16 +434,30 @@ export function HomeLearningDashboard({
                       {s10.toFixed(1)}/10
                       <small>({formatGrade(item.score)}/{formatGrade(item.maxScore)})</small>
                     </span>
-                    {onOpenQuizAnalysis && route && (
-                      <button
-                        type="button"
-                        className="home-learning-recent-ai-btn"
-                        onClick={() => onOpenQuizAnalysis(item)}
-                        title={route.buttonTooltip}
-                      >
-                        <Sparkles size={12} />
-                      </button>
-                    )}
+                    {onOpenQuizAnalysis && route && (() => {
+                      const stateClass = isAnalyzed
+                        ? 'analyzed'
+                        : route.hasDetails
+                          ? 'diagnosable'
+                          : 'chat-only';
+                      return (
+                        <button
+                          type="button"
+                          className={`home-learning-recent-ai-btn ${stateClass}`}
+                          onClick={() => onOpenQuizAnalysis(item)}
+                          title={`${route.buttonLabel} — ${route.buttonTooltip}`}
+                          aria-label={route.buttonLabel}
+                        >
+                          {isAnalyzed ? (
+                            <FileCheck2 size={13} />
+                          ) : route.hasDetails ? (
+                            <Sparkles size={13} />
+                          ) : (
+                            <MessageSquare size={13} />
+                          )}
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
               );
@@ -451,7 +466,7 @@ export function HomeLearningDashboard({
         )}
       </div>
 
-      {/* 4. Chart (Column for all courses, Line for specific course) sharing the same filter */}
+      {/* 3. Chart (Column for all courses, Line for specific course) sharing the same filter */}
       <CourseGradesLineChart
         courses={courses}
         grades={grades}

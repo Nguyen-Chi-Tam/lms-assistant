@@ -15499,6 +15499,9 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
 .activity-seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 5px 11px;
   border: 0;
   border-radius: 7px;
@@ -15506,8 +15509,38 @@ body {
   color: #94a3b8;
   font-size: 11.5px;
   font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
+.activity-seg button:hover:not(.active) { color: #e2e8f0; background: rgba(255, 255, 255, 0.04); }
 .activity-seg button.active { background: rgba(185, 43, 71, 0.22); color: #f7cbd4; }
+.activity-seg button.status-action_needed:hover:not(.active) { color: #7dd3fc; }
+.activity-seg button.status-action_needed.active {
+  background: rgba(56, 189, 248, 0.18);
+  color: #38bdf8;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.38);
+}
+.activity-seg button.status-missed:hover:not(.active) { color: #fca5a5; }
+.activity-seg button.status-missed.active {
+  background: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.4);
+}
+.activity-seg button.status-completed:hover:not(.active) { color: #6ee7b7; }
+.activity-seg button.status-completed.active {
+  background: rgba(52, 211, 153, 0.18);
+  color: #34d399;
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.4);
+}
+.activity-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.activity-status-dot.action_needed { background: #38bdf8; }
+.activity-status-dot.missed { background: #f87171; }
+.activity-status-dot.completed { background: #34d399; }
 
 .activity-course-summary-list { display: flex; flex-direction: column; gap: 6px; }
 .activity-course-summary-row {
@@ -15683,6 +15716,81 @@ body {
 .home-learning-sw-list li strong { color: #f1f5f9; }
 .home-learning-sw-list li span { color: #94a3b8; text-align: right; }
 
+/* Simplified Gradeboard Top Row */
+.home-learning-top-row {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(0, 2fr);
+  gap: 14px;
+  align-items: stretch;
+}
+@media (max-width: 960px) {
+  .home-learning-top-row {
+    grid-template-columns: 1fr;
+  }
+}
+.home-learning-avg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.home-learning-target-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.home-learning-target-inline button {
+  border: 0;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.home-learning-target-inline button.active.pass {
+  background: rgba(52, 211, 153, 0.18);
+  color: #34d399;
+}
+.home-learning-target-inline button.active.excel {
+  background: rgba(224, 108, 130, 0.24);
+  color: #f7cbd4;
+}
+.home-learning-top-row .home-learning-latest-card {
+  margin: 0;
+  height: 100%;
+}
+.home-learning-latest-card.empty {
+  display: grid;
+  place-items: center;
+}
+.home-learning-latest-course {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 3px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #cbd5e1;
+}
+.home-learning-mod-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 /* Next 6 Grades Section */
 .home-learning-recent-section {
   display: flex;
@@ -15794,17 +15902,51 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  border: 1px solid rgba(224, 108, 130, 0.35);
-  background: rgba(185, 43, 71, 0.16);
-  color: #f7cbd4;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.1);
+  color: #cbd5e1;
   cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 .home-learning-recent-ai-btn:hover {
-  background: rgba(185, 43, 71, 0.3);
+  transform: translateY(-1px);
   color: #fff;
+}
+/* 1. Saved analysis ready to view */
+.home-learning-recent-ai-btn.analyzed {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+.home-learning-recent-ai-btn.analyzed:hover {
+  background: rgba(16, 185, 129, 0.3);
+  border-color: rgba(52, 211, 153, 0.75);
+  color: #6ee7b7;
+}
+/* 2. Quiz attempt available for diagnosis (not analyzed yet) */
+.home-learning-recent-ai-btn.diagnosable {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+.home-learning-recent-ai-btn.diagnosable:hover {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(56, 189, 248, 0.7);
+  color: #bae6fd;
+}
+/* 3. No quiz breakdown available (homework / attendance / manual -> opens AI chat) */
+.home-learning-recent-ai-btn.chat-only {
+  border-color: rgba(148, 163, 184, 0.24);
+  background: rgba(255, 255, 255, 0.04);
+  color: #94a3b8;
+}
+.home-learning-recent-ai-btn.chat-only:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #e2e8f0;
 }
 
 /* Course Grades Line Chart */

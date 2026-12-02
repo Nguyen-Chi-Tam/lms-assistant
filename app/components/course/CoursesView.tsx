@@ -66,25 +66,15 @@ export function CoursesView({
         (c.id && r.courseId === Number(c.id))
     ).length;
 
-    // 2. Latest grade (excluding attendance sessions)
+    // 2. Latest grade (quizzes, homework, or attendance)
     const courseGrades = (moodle?.examResults ?? [])
-      .filter(r => {
-        const mod = (r.itemModule || '').toLowerCase();
-        const name = (r.name || '').toLowerCase();
-        if (
-          mod === 'attendance' ||
-          mod.includes('attendance') ||
-          name.includes('attendance') ||
-          name.includes('điểm danh')
-        ) {
-          return false;
-        }
-        return (
+      .filter(r =>
+        Boolean(
           (c.id && Number(r.courseId) === Number(c.id)) ||
-          (r.courseCode && r.courseCode.toLowerCase() === c.code.toLowerCase()) ||
-          (r.courseName && r.courseName.toLowerCase() === c.name.toLowerCase())
-        );
-      })
+            (r.courseCode && r.courseCode.toLowerCase() === c.code.toLowerCase()) ||
+            (r.courseName && r.courseName.toLowerCase() === c.name.toLowerCase())
+        )
+      )
       .sort((a, b) => (b.gradedAt || 0) - (a.gradedAt || 0));
     const latestGrade = courseGrades[0] || null;
 

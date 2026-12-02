@@ -371,32 +371,11 @@ function Dashboard({
   }, [lmsHomeUrl, user?.id]);
 
   const allExamResults = useMemo(() => {
-    return (moodle?.examResults || []).filter(r => {
-      const mod = (r.itemModule || '').toLowerCase();
-      const name = (r.name || '').toLowerCase();
-      return (
-        mod !== 'attendance' &&
-        !mod.includes('attendance') &&
-        !name.includes('attendance') &&
-        !name.includes('điểm danh')
-      );
-    });
+    return [...(moodle?.examResults || [])].sort((a, b) => (b.gradedAt || 0) - (a.gradedAt || 0));
   }, [moodle?.examResults]);
 
   const latestResult = useMemo(() => {
-    if (moodle?.latestResult) {
-      const mod = (moodle.latestResult.itemModule || '').toLowerCase();
-      const name = (moodle.latestResult.name || '').toLowerCase();
-      if (
-        mod !== 'attendance' &&
-        !mod.includes('attendance') &&
-        !name.includes('attendance') &&
-        !name.includes('điểm danh')
-      ) {
-        return moodle.latestResult;
-      }
-    }
-    return allExamResults[0] ?? null;
+    return allExamResults[0] ?? moodle?.latestResult ?? null;
   }, [moodle?.latestResult, allExamResults]);
 
   const [showGradeHistoryModal, setShowGradeHistoryModal] = useState(false);
@@ -1075,6 +1054,7 @@ function Dashboard({
                       key={c.id ?? c.code}
                       type="button"
                       onClick={() => setGradeModalFilter(String(c.id ?? c.code))}
+                      title={c.name}
                       style={{
                         padding: '6px 14px',
                         borderRadius: '9px',
@@ -1151,9 +1131,8 @@ function Dashboard({
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <span className="result-course-code">{(res.courseCode || 'MOODLE').toUpperCase()}</span>
-                        <span style={{ fontSize: '13px', fontWeight: 600, color: '#cbd5e1' }}>
-                          {res.courseName}
+                        <span className="result-course-code" title={res.courseName}>
+                          {(res.courseCode || 'MOODLE').toUpperCase()}
                         </span>
                       </div>
                       <span style={{ fontSize: '12px', color: '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -1183,7 +1162,14 @@ function Dashboard({
                           {res.name}
                         </h4>
                         <small className="grade-item-type" style={{ fontSize: '12px', color: '#64748b' }}>
-                          Loại bài: {res.itemModule || 'Kiểm tra'}
+                          Loại:{' '}
+                          {res.itemModule === 'assign'
+                            ? 'Bài tập'
+                            : res.itemModule === 'attendance'
+                              ? 'Điểm danh'
+                              : res.itemModule === 'quiz'
+                                ? 'Kiểm tra'
+                                : res.itemModule || 'Đầu điểm'}
                         </small>
                       </div>
 

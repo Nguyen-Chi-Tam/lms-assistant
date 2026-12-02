@@ -367,16 +367,6 @@ export async function GET(request: Request) {
           }
 
           const itemModule = (item.itemmodule || '').toLowerCase();
-          const itemName = (item.itemname || '').toLowerCase();
-          // Exclude attendance items from gradebook/examResults
-          if (
-            itemModule === 'attendance' ||
-            itemModule.includes('attendance') ||
-            itemName.includes('attendance') ||
-            itemName.includes('điểm danh')
-          ) {
-            continue;
-          }
 
           const rawScore = Number(item.graderaw);
           if (isNaN(rawScore)) continue;
@@ -385,6 +375,7 @@ export async function GET(request: Request) {
           const roundedScore = Math.round(rawScore * 10) / 10;
 
           let maxScore = Number(item.grademax ?? 10);
+          if (maxScore <= 0) continue;
           const minScore = Number(item.grademin ?? 0);
           // If grade is on standard 10-point scale but Moodle grademax was left at 100
           if (maxScore === 100 && roundedScore <= 10) {
@@ -421,14 +412,14 @@ export async function GET(request: Request) {
             courseCode: course.shortname,
             name: item.itemname,
             itemModule: item.itemmodule || 'manual',
-            quizId: item.iteminstance ? Number(item.iteminstance) : undefined,
+            quizId: itemModule === 'quiz' && item.iteminstance ? Number(item.iteminstance) : undefined,
             cmid: item.cmid ? Number(item.cmid) : undefined,
             studentUserId: ug.userid ? Number(ug.userid) : site.userid,
             score: roundedScore,
             maxScore,
             minScore,
             percentage,
-            gradedAt: timestamp || Date.now(),
+            gradedAt: timestamp > 0 ? timestamp : 0,
             feedback,
             passed,
             url,
